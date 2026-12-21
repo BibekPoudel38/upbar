@@ -29,11 +29,12 @@ abstract class DesktopWidget : Glass
     // a blurred copy of it themselves. Exact rounded corners, no shadow, and no compositor blur needed.
     static bool SeeThrough { get { return Translucent; } }
     protected override int Material { get { return SeeThrough ? 1 : base.Material; } } // 1 = no system backdrop
-    protected override string MaterialKey { get { return SeeThrough ? Left + "," + Top + "," + wallVersion : ""; } } // the wallpaper behind it
+    protected override string MaterialKey { get { return SeeThrough ? Left + "," + Top + "," + wallVersion + "," + Clarity : ""; } } // the wallpaper behind it
     static int wallVersion;
+    static LensSource wallLens; static int wallLensVersion = -1; // the wallpaper as glass sees it
     static Bitmap wall;            // the primary screen's wallpaper at 1/24 size: drawn back up, it is a smooth blur
     static Rectangle wallScreen;
-    const int WallShrink = 24;
+    const int WallShrink = 24, LensShrink = 3; // the glass lens samples nearest pixels, so it needs a finer copy or it shows blocks
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern bool SystemParametersInfo(int action, int size, System.Text.StringBuilder buf, int ini);
 
@@ -49,14 +50,65 @@ abstract class DesktopWidget : Glass
     }
     public static int WallVersion { get { return wallVersion; } }
 
+    // An accent picked from the wallpaper (like Android's Material You), or Empty for a grey one.
+    static Color accentCache; static int accentVersion = -1;
+    public static Color WallpaperAccent()
+    {
+        if (accentVersion == wallVersion) return accentCache; // asked on every settings change
+        accentVersion = wallVersion;
+        return accentCache = Pick(Wallpaper());
+    }
+    static Color Pick(Bitmap img)
+    {
+        var px = new List<Color>(img.Width * img.Height);
+        for (int y = 0; y < img.Height; y += 2) for (int x = 0; x < img.Width; x += 2) px.Add(img.GetPixel(x, y));
+        return PickAccent(px);
+    }
+
+    // The most vivid colour family: hue buckets weighted by saturation (very dark and very bright pixels barely count),
+    // then that family's average hue, made bright and saturated enough to be an accent.
+    public static Color PickAccent(IEnumerable<Color> pixels)
+    {
+        const int N = 24;
+        var weight = new double[N]; var sx = new double[N]; var sy = new double[N];
+        double total = 0;
+        foreach (var c in pixels)
+        {
+            float sat = c.GetSaturation(), v = Math.Max(c.R, Math.Max(c.G, c.B)) / 255f;
+            if (v < 0.18f || v > 0.97f && sat < 0.2f) continue;
+            double w = sat * sat * (v < 0.35f ? v / 0.35f : 1);
+            int b = (int)(c.GetHue() / 360f * N) % N;
+            double h = c.GetHue() * Math.PI / 180;
+            weight[b] += w; sx[b] += Math.Cos(h) * w; sy[b] += Math.Sin(h) * w; total += 1;
+        }
+        int best = 0;
+        for (int i = 1; i < N; i++) if (weight[i] + weight[(i + 1) % N] * 0.5 > weight[best] + weight[(best + 1) % N] * 0.5) best = i;
+        if (total == 0 || weight[best] / total < 0.02) return Color.Empty; // hardly any colour: keep the Windows accent
+        double hue = Math.Atan2(sy[best], sx[best]) * 180 / Math.PI; if (hue < 0) hue += 360;
+        return FromHsv(hue, 0.62, 0.86);
+    }
+
+    static Color FromHsv(double h, double s, double v)
+    {
+        double c = v * s, x = c * (1 - Math.Abs(h / 60 % 2 - 1)), m = v - c, r = 0, g = 0, b = 0;
+        if (h < 60) { r = c; g = x; } else if (h < 120) { r = x; g = c; } else if (h < 180) { g = c; b = x; }
+        else if (h < 240) { g = x; b = c; } else if (h < 300) { r = x; b = c; } else { r = c; b = x; }
+        return Color.FromArgb((int)Math.Round((r + m) * 255), (int)Math.Round((g + m) * 255), (int)Math.Round((b + m) * 255));
+    }
+
     public static void ReloadWallpaper() { if (wall != null) { wall.Dispose(); wall = null; } wallVersion++; }
 
     // shortcut: primary monitor's wallpaper only, and "fill" placement for anything but Fit/Stretch; per-monitor wallpapers would need IDesktopWallpaper.
     static Bitmap Wallpaper()
     {
-        if (wall != null) return wall;
+        if (wall == null) wall = LoadWallpaper(WallShrink);
+        return wall;
+    }
+
+    static Bitmap LoadWallpaper(int shrink)
+    {
         wallScreen = Screen.PrimaryScreen.Bounds;
-        wall = new Bitmap(Math.Max(1, wallScreen.Width / WallShrink), Math.Max(1, wallScreen.Height / WallShrink), System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
+        var wall = new Bitmap(Math.Max(1, wallScreen.Width / shrink), Math.Max(1, wallScreen.Height / shrink), System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
         using (var g = Graphics.FromImage(wall))
         {
             g.Clear(Color.FromArgb(24, 26, 30));
@@ -96,7 +148,12 @@ abstract class DesktopWidget : Glass
         g.Restore(st);
         // Acrylic: a luminous veil like Windows menus; Glass: the frost comes after.
         if (Style == 2) Native.Fill(g, card, Theme.Light ? Color.FromArgb(150, 243, 243, 243) : Color.FromArgb(150, 30, 30, 32));
-        else if (Style == 4) Native.Fill(g, card, Theme.Light ? Color.FromArgb(40, 255, 255, 255) : Color.FromArgb(40, 0, 0, 0)); // keeps text readable on bright wallpapers
+        else if (Style == 4)
+        {
+            if (wallLens == null || wallLensVersion != wallVersion) { using (var fine = LoadWallpaper(LensShrink)) wallLens = new LensSource(fine); wallLensVersion = wallVersion; } // LensSource keeps its own pixel copy
+            var lsrc = new RectangleF(src.X * WallShrink / LensShrink, src.Y * WallShrink / LensShrink, src.Width * WallShrink / LensShrink, src.Height * WallShrink / LensShrink);
+            LiquidLens(g, new RectangleF(0, 0, Width, Height), wallLens, lsrc, Radius, S, Theme.Light, Theme.Base);
+        }
     }
 
     // Grid snapping: widgets line up on one grid that starts at the work area's corner.

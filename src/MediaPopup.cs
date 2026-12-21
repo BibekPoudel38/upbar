@@ -26,7 +26,22 @@ class MediaPopup : Glass
         Add(new Ghost { Icon = G.Prev, R = new RectangleF(10 * S, by, 40 * S, 40 * S), Click = Media.Prev });
         Add(new Wave { R = new RectangleF(58 * S, by, W - 116 * S, 56 * S) });
         Add(new Ghost { Icon = G.Next, R = new RectangleF(W - 50 * S, by, 40 * S, 40 * S), Click = Media.Next });
-        Size = new Size((int)W, (int)(by + 56 * S + 6 * S));
+        float bottom = by + 56 * S + 6 * S;
+        var outs = Audio.Outputs();
+        if (outs.Count >= 2) // where the sound goes: one chip per output, two to a row; the current one is filled
+        {
+            var chips = new List<DeviceChip>();
+            string cur = Audio.Out == null ? null : Audio.Out.Id;
+            float cw = (W - 2 * p - 8 * S) / 2, ch = 36 * S, y = bottom + 2 * S;
+            for (int i = 0; i < outs.Count && i < 6; i++)
+            {
+                var c = Add(new DeviceChip { Dev = outs[i], Current = outs[i].Id == cur, All = chips, Tip = outs[i].Name,
+                                             R = new RectangleF(p + (i % 2) * (cw + 8 * S), y + (i / 2) * (ch + 8 * S), cw, ch) });
+                chips.Add(c);
+            }
+            bottom = y + ((Math.Min(outs.Count, 6) + 1) / 2) * (ch + 8 * S) + 10 * S;
+        }
+        Size = new Size((int)W, (int)bottom);
         tick.Interval = 33; // only while open and playing: moves the wave and the clock
         tick.Tick += (a, b) => Invalidate();
         onMedia = () => { try { if (IsHandleCreated && !IsDisposed) BeginInvoke((Action)Sync); } catch (InvalidOperationException) { } };
@@ -65,6 +80,36 @@ class ArtView : Widget
             tb.ScaleTransform(r.Width / img.Width, r.Height / img.Height);
             g.FillPath(tb, p);
         }
+    }
+}
+
+// One audio output in the media card: click to send all sound there.
+class DeviceChip : Widget
+{
+    public Endpoint Dev;
+    public bool Current;
+    public List<DeviceChip> All;
+    static readonly StringFormat Fit = new StringFormat(StringFormatFlags.NoWrap) { LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter };
+
+    public override void Activate()
+    {
+        if (Current) return;
+        Audio.SetDefault(Dev.Id);
+        foreach (var c in All) c.Current = c == this;
+        Owner.Invalidate();
+    }
+
+    public override void Paint(Graphics g)
+    {
+        using (var p = Native.Round(R, Morph(R.Height / 2)))
+        {
+            Native.Fill(g, p, Current ? Theme.Accent : Theme.Surface);
+            Overlay(g, p);
+        }
+        var ink = Theme.B(Current ? Theme.OnAccent : Theme.Fore);
+        var ic = new RectangleF(R.X + 10 * S, R.Y, 22 * S, R.Height);
+        g.DrawString(Dev.Headphones ? G.Headphones : G.Speaker, Theme.IconSmall, ink, ic, Theme.Center);
+        g.DrawString(Dev.Name, Theme.Small, ink, new RectangleF(ic.Right + 4 * S, R.Y, R.Right - ic.Right - 14 * S, R.Height), Fit);
     }
 }
 

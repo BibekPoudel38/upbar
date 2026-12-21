@@ -35,6 +35,11 @@ static class App
 // Bar preferences, stored as key=value in topbar.ini (see App.Data).
 class Config
 {
+    public bool ShowNet, ShowUsage, WallAccent, PhoneLink;  // PhoneLink: talk to the KDE Connect app on the phone over Wi-Fi              // bar chips: network speed, CPU/GPU/RAM; accent taken from the wallpaper
+    public bool CursorLens;                                   // hold Left Ctrl + Left Alt: magnifier lens around the pointer
+    public int LensZoom = 200;                                // percent, Lens.MinZoom..MaxZoom
+    public int CursorShape, TextCursor;                       // CustomCursors.Shapes / TextShapes
+    public int GlassClarity = 75;                             // Glass style: 0 frosted .. 100 clear
     public int Transparency = 0;                              // 0..100 % see-through
     public int Height = 30;                                   // logical px
     public int ActivitiesPos = 0, StatusPos = 2, ClockPos = 2; // 0 left, 1 center, 2 right, 3 hidden
@@ -49,7 +54,6 @@ class Config
     }
     public bool Fahrenheit, LockWidgets, ClearBar, VolumeOsd, SmartHints = true, MatchApp = true, ShowNotes = true, ShowDevices = true, WinControls; // traffic lights: off unless switched on
     public int OsdStyle, BrightStyle, OsdPos;                 // volume / brightness pop-up: style 0 ring, 1 bar, 2 vertical; OsdPos: VolumeOsd.Positions
-    public int PhoneScale = 1;                                // phone desktop mode: 0 smaller, 1 like Windows, 2 larger
     public int DbAlert = 85;                                  // sound level meter: dB that counts as loud                      // desktop widgets
     public string City = "";                                  // weather location, sent to Open-Meteo's search
     // Per-widget settings as "name.prop" -> value, stored as widget.<name>.<prop>=<int> (props: on, style, size, x, y).
@@ -81,6 +85,15 @@ class Config
     public string HiddenTiles = "";
     public string TileSizes = "";                             // "key:size,..." 0 = 1x1, 1 = 1x2 (default), 2 = 2x2                           // comma-separated control center tile keys
     public event Action Changed;
+
+    // Every setting back to how it came, widget spots included (notes, pins and the app grid live elsewhere).
+    public void Reset()
+    {
+        var fresh = new Config();
+        foreach (var f in typeof(Config).GetFields(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance))
+            if (!f.IsInitOnly) f.SetValue(this, f.GetValue(fresh));
+        widgets.Clear();
+    }
 
     public int TileSize(string key)
     {
@@ -166,11 +179,19 @@ class Config
                 case "showNotes": if (isBool) ShowNotes = b; break;
                 case "showDevices": if (isBool) ShowDevices = b; break;
                 case "winControls": if (isBool) WinControls = b; break;
+                case "showNet": if (isBool) ShowNet = b; break;
+                case "showUsage": if (isBool) ShowUsage = b; break;
+                case "wallAccent": if (isBool) WallAccent = b; break;
+                case "phoneLink": if (isBool) PhoneLink = b; break;
+                case "cursorLens": if (isBool) CursorLens = b; break;
+                case "lensZoom": if (isInt) LensZoom = Clamp(n, Lens.MinZoom, Lens.MaxZoom); break;
                 case "dbAlert": if (isInt) DbAlert = Clamp(n, 40, 120); break;
                 case "osdStyle": if (isInt) OsdStyle = Clamp(n, 0, 2); break;
                 case "brightStyle": if (isInt) BrightStyle = Clamp(n, 0, 2); break;
                 case "osdPos": if (isInt) OsdPos = Clamp(n, 0, 3); break;
-                case "phoneScale": if (isInt) PhoneScale = Clamp(n, 0, 2); break;
+                case "cursorShape": if (isInt) CursorShape = Clamp(n, 0, CustomCursors.Shapes.Length - 1); break;
+                case "textCursor": if (isInt) TextCursor = Clamp(n, 0, CustomCursors.TextShapes.Length - 1); break;
+                case "glassClarity": if (isInt) GlassClarity = Clamp(n, 0, 100); break;
                 case "cursor": if (isInt) CursorStyle = Clamp(n, 0, 4); break;
                 case "fahrenheit": if (isBool) Fahrenheit = b; break;
                 case "city": City = CleanCity(v); break;
@@ -192,9 +213,9 @@ class Config
     {
         var sb = new System.Text.StringBuilder();
         foreach (var kv in widgets) sb.Append("widget.").Append(kv.Key).Append('=').Append(kv.Value).Append('\n');
-        return string.Format("transparency={0}\nheight={1}\nactivities={2}\nstatus={3}\nclock={4}\nclock24={5}\nshowDate={6}\nshowPercent={7}\nshowMedia={8}\nmediaAnim={9}\nhiddenTiles={10}\nblur={11}\nshowShelf={12}\nshowClipboard={13}\nfloating={14}\nshowSearch={15}\nsearchEngine={16}\nsearchUrl={17}\nglass={18}\ntileSizes={19}\nfont={20}\naccent={21}\nfahrenheit={22}\ncity={23}\nlockWidgets={24}\nclearBar={25}\nvolumeOsd={26}\nsmartHints={27}\nmatchApp={28}\nshowNotes={29}\ndbAlert={30}\nwinControls={31}\nphoneScale={32}\nshowDevices={33}\ncursor={34}\nosdStyle={35}\nbrightStyle={36}\nosdPos={37}\n",
+        return string.Format("transparency={0}\nheight={1}\nactivities={2}\nstatus={3}\nclock={4}\nclock24={5}\nshowDate={6}\nshowPercent={7}\nshowMedia={8}\nmediaAnim={9}\nhiddenTiles={10}\nblur={11}\nshowShelf={12}\nshowClipboard={13}\nfloating={14}\nshowSearch={15}\nsearchEngine={16}\nsearchUrl={17}\nglass={18}\ntileSizes={19}\nfont={20}\naccent={21}\nfahrenheit={22}\ncity={23}\nlockWidgets={24}\nclearBar={25}\nvolumeOsd={26}\nsmartHints={27}\nmatchApp={28}\nshowNotes={29}\ndbAlert={30}\nwinControls={31}\nshowDevices={32}\ncursor={33}\nosdStyle={34}\nbrightStyle={35}\nosdPos={36}\nglassClarity={37}\ncursorShape={38}\ntextCursor={39}\ncursorLens={40}\nlensZoom={41}\nshowNet={42}\nshowUsage={43}\nwallAccent={44}\nphoneLink={45}\n",
             Transparency, Height, ActivitiesPos, StatusPos, ClockPos, Clock24, ShowDate, ShowPercent, ShowMedia, MediaAnim, HiddenTiles, Blur, ShowShelf, ShowClipboard, Floating, ShowSearch, SearchEngine, SearchUrl, GlassStyle, TileSizes, Font, Accent,
-            Fahrenheit, City, LockWidgets, ClearBar, VolumeOsd, SmartHints, MatchApp, ShowNotes, DbAlert, WinControls, PhoneScale, ShowDevices, CursorStyle, OsdStyle, BrightStyle, OsdPos) + sb;
+            Fahrenheit, City, LockWidgets, ClearBar, VolumeOsd, SmartHints, MatchApp, ShowNotes, DbAlert, WinControls, ShowDevices, CursorStyle, OsdStyle, BrightStyle, OsdPos, GlassClarity, CursorShape, TextCursor, CursorLens, LensZoom, ShowNet, ShowUsage, WallAccent, PhoneLink) + sb;
     }
 
     // One line in an ini file: no control characters, bounded length.

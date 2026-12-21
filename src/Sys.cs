@@ -257,8 +257,6 @@ static class Sys
         string aumid = null;
         try { aumid = n.Raw.AppInfo.AppUserModelId; } catch (Exception) { }
         if (string.IsNullOrEmpty(aumid)) { Native.Win(System.Windows.Forms.Keys.N); return; }
-        // From the phone (Phone Link): show the phone's own screen instead, when ADB can reach it (USB or wireless).
-        if (aumid.StartsWith("Microsoft.YourPhone_", StringComparison.OrdinalIgnoreCase) && Health.Mirror(null)) { Dismiss(n.Id); return; }
         try { System.Diagnostics.Process.Start("explorer.exe", "shell:AppsFolder\\" + aumid); Dismiss(n.Id); }
         catch (Exception) { Native.Win(System.Windows.Forms.Keys.N); }
     }

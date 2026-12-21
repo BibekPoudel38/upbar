@@ -9,6 +9,7 @@ apps.txt
 shelf.txt
 clippins.txt
 topbar.log
+upbar.log
 
 # Build & update artifacts
 Upbar.exe
@@ -22,3 +23,5 @@ workspace-dots-preview.png
 
 # Store package build output
 store/out/
+kdeconnect.pfx
+kdeconnect-trust.txt

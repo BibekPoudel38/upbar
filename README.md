@@ -27,9 +27,10 @@ Built with the in-box Windows C# compiler (~450 KB executable, 0 external packag
   - Displays connected headphones, mice, keyboards, phones, game controllers, and removable USB drives right on the bar.
   - Inline **color-coded battery percentages** beside each device icon (**green** `⚡` while charging, **orange** below 30%, **red** below 20%).
   - Reads battery levels across Classic Bluetooth (`DEVPKEY_Bluetooth_Battery`), Bluetooth LE GATT (`0x180F`), and **Compx/Beken `0xFF02` 17-byte vendor HID telemetry** (supporting wireless mice like the **ProtoArc EM11 Pro** that omit standard GATT battery services).
-- **Android Phone Integration (ADB / `scrcpy`):**
-  - Shows live phone battery and cellular signal bars on the top bar.
-  - View and open phone notifications, mirror the screen in one click, drag-and-drop files straight to `/sdcard/Download/`, or launch **Android 16+ Desktop Mode** on a virtual PC-sized secondary display.
+- **Android Phone over Wi-Fi (the free KDE Connect app):**
+  - Pair once from the phone tab in quick settings; turn it on in **Settings → System**.
+  - Live phone battery, its latest notifications, a shared clipboard both ways, ring the phone, and send files either way (files from the phone land in Downloads).
+  - UpBar speaks the KDE Connect protocol itself over TLS on your local network; nothing else to install on the PC.
 - **Built-in GitHub Self-Updater:** Check for new releases and update `Upbar.exe` in place with a single click from **Settings → System**.
 
 ---
@@ -132,7 +133,7 @@ upbar/
 │   ├── TopBar.cs          # AppBar docking, 240Hz spring layout, pills, drag & drop, self-tests
 │   ├── ControlCenter.cs   # Quick settings panel, sliders, resizable tile grid, detail views
 │   ├── DesktopWidgets.cs  # 8 desktop widgets (Clock, Weather, Calendar, System, Apps, Devices, Media, Notes)
-│   ├── Activity.cs        # Calendar meetings, Clock timers, Downloads, ADB/scrcpy phone & BLE/HID battery
+│   ├── Activity.cs        # Calendar meetings, Clock timers, Downloads, BLE/HID battery
 │   ├── Sys.cs             # WinRT Wi-Fi scan/connect, Classic+BLE Bluetooth, Toast listener, WMI brightness
 │   ├── Audio.cs           # CoreAudio master volume, endpoint switching, and per-app session mixer
 │   ├── Media.cs           # Windows SMTC media session listener & MediaPopup.cs player
@@ -152,3 +153,5 @@ upbar/
 ## License
 
 Released under the [MIT License](LICENSE).
+
+Quick settings icons are [Material Symbols](https://github.com/google/material-design-icons) by Google, used under the [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0) (path data in `src/SymbolData.cs`, unmodified).

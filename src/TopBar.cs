@@ -44,7 +44,7 @@ class TopBar : Form
     readonly float S;
     int barH;
     readonly Font iconFont = new Font("Segoe Fluent Icons", 10.5f);
-    readonly Btn lights, activities, spaces, shelf, clip, notesBtn, media, search, hint, phone, devices, privacy, status, clock;
+    readonly Btn lights, activities, spaces, shelf, clip, notesBtn, media, search, hint, netBtn, usage, devices, privacy, status, clock;
     NotesWindow notesWin;
     IntPtr maxWin; // the front-most maximized window: the traffic lights act on it
     [DllImport("user32.dll")] static extern bool PostMessage(IntPtr h, int msg, IntPtr w, IntPtr l);
@@ -85,6 +85,7 @@ class TopBar : Form
     readonly NotifyIcon tray;
     bool hidden;
     int fontNow;
+    int FontKey { get { return Cfg.GlassStyle == 9 ? 2 : Cfg.GlassStyle == 10 ? 3 : Cfg.Font; } } // Terminal and Sketch bring their own faces
     readonly ToolTip tips = new ToolTip();
     readonly Timer tipWait = new Timer { Interval = 500 };
     Glass popup;
@@ -129,9 +130,14 @@ class TopBar : Form
         search.Click = () => TogglePopup(search, () => new SearchPopup(Cfg, S));
         privacy = new Btn { Font = Theme.BarText, Tip = "In use: click to see which apps" };
         privacy.Click = ShowPrivacy;
-        phone = new Btn { Font = Theme.BarText, Tip = "Phone: notifications, screen and files" };
-        phone.Click = ShowPhone;
         devices = new Btn { Font = Theme.BarText, Tip = "Connected devices" };
+        netBtn = new Btn { Font = Theme.BarText, Tip = "Network speed: download and upload. Click for Task Manager", Click = () => Process.Start("taskmgr.exe") };
+        usage = new Btn { Font = Theme.BarText, Tip = "CPU, GPU and memory in use. Click for Task Manager", Click = () => Process.Start("taskmgr.exe") };
+        Meters.Changed += () => { try { BeginInvoke((Action)RefreshStatus); } catch (InvalidOperationException) { } };
+        Kde.Changed += () => { try { BeginInvoke((Action)RefreshStatus); } catch (InvalidOperationException) { } };
+        Kde.AskPair = name => { try { return (bool)Invoke((Func<bool>)(() => MessageBox.Show(name + " wants to pair with UpBar over KDE Connect.\n\nPair only with a phone you have in your hand.", "UpBar", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes)); } catch (InvalidOperationException) { return false; } };
+        Kde.ClipboardIn = text => { try { BeginInvoke((Action)(() => { try { Clipboard.SetText(text); } catch (System.Runtime.InteropServices.ExternalException) { } })); } catch (InvalidOperationException) { } };
+        Kde.Received = path => { try { BeginInvoke((Action)(() => tray.ShowBalloonTip(4000, "From your phone", Path.GetFileName(path) + " is in Downloads", ToolTipIcon.None))); } catch (InvalidOperationException) { } };
         devices.Click = ShowDevices;
         hint = new Btn { Font = Theme.BarText, Tip = "Suggestion: click to do it, right-click to dismiss" };
         hint.Click = () => { if (hintKey == "note") { var n = note; note = null; noteTimer.Stop(); Sys.OpenNote(n); RefreshStatus(); } else if (hintKey == "link") { Shell.Open(link); link = null; noteTimer.Stop(); RefreshStatus(); }
@@ -150,11 +156,11 @@ class TopBar : Form
         DbMeter.Alert = Cfg.DbAlert;
         DbMeter.Changed += () => { if (DbMeter.Loud != loudShown || DbMeter.Loud && (DateTime.Now - loudAt).TotalSeconds >= 1) { loudShown = DbMeter.Loud; loudAt = DateTime.Now; RefreshStatus(); } }; // chip: on/off at once, the number once a second
         Sys.Arrived += n => { try { BeginInvoke((Action)(() => { if (Sys.FocusActive) return; note = n; link = null; noteTimer.Stop(); noteTimer.Interval = 6000; noteTimer.Start(); RefreshStatus(); })); } catch (InvalidOperationException) { } };
-        btns = new List<Btn> { lights, activities, spaces, shelf, clip, notesBtn, media, search, hint, phone, devices, privacy, status, clock }; // visual order within each side
+        btns = new List<Btn> { lights, activities, spaces, shelf, clip, notesBtn, media, search, hint, netBtn, usage, devices, privacy, status, clock }; // visual order within each side
 
         // Tray icon (Windows files it under "Show hidden icons"): brings the bar back after a double-click hid it.
         tray = new NotifyIcon { Text = "UpBar", Icon = TrayIcon(), Visible = true };
-        tray.MouseUp += (s, e) => { if (e.Button == MouseButtons.Left) SetHidden(!hidden); else TrayMenu(); };
+        tray.MouseUp += (s, e) => { if (e.Button == MouseButtons.Left) SetHidden(!hidden, "tray icon click"); else TrayMenu(); };
         activities.Tip = "Activities (Task view)";
         shelf.Tip = "File shelf: drop files here";
         clip.Tip = "Clipboard history";
@@ -196,19 +202,35 @@ class TopBar : Form
         Cfg.Changed += () => { barH = (int)(Cfg.Height * S); if (Cfg.ShowMedia) Media.Start(); if (Cfg.ShowDevices && Peripherals.Count == 0) Peripherals = FindPeripherals(); DockIfChanged(); RefreshStatus(); };
 
         Glass.Style = Cfg.GlassStyle;
-        fontNow = Cfg.Font;
-        Theme.SetFont(fontNow == 1);
-        Theme.AccentOverride = Cfg.AccentColor;
+        Glass.Clarity = Cfg.GlassClarity / 100f;
+        Glass.WarmCapture();
+        fontNow = FontKey;
+        Theme.SetFont(fontNow);
+        Theme.AccentOverride = WantedAccent();
         Theme.Reload(); // Theme may have initialised before the saved style was known
+        CustomCursors.Shape = Cfg.CursorShape; CustomCursors.TextShape = Cfg.TextCursor;
         if (Cfg.CursorStyle > 0) CustomCursors.Apply(Cfg.CursorStyle, Theme.Accent);
+        Lens.Zoom = Cfg.LensZoom;
+        Lens.ZoomChanged = z => { try { BeginInvoke((Action)(() => { Cfg.LensZoom = z; Cfg.Apply(); })); } catch (InvalidOperationException) { } }; // remember the zoom
+        Lens.Enable(Cfg.CursorLens, Theme.Accent, S);
+        Meters.Enable(Cfg.ShowNet, Cfg.ShowUsage);
+        Kde.Enable(Cfg.PhoneLink);
         foreach (var b in btns) b.Font = b == clock ? Theme.Clock : Theme.BarText;
         Cfg.Changed += () =>
         {
-            if (Glass.Style != Cfg.GlassStyle || fontNow != Cfg.Font || Theme.AccentOverride != Cfg.AccentColor)
+            if (Glass.Clarity != Cfg.GlassClarity / 100f)
+            {
+                Glass.Clarity = Cfg.GlassClarity / 100f;
+                if (popup != null) popup.Invalidate(); // the backdrop cache keys on Clarity
+                if (settings != null) settings.Invalidate();
+                ThemeWidgets();
+            }
+            if (Glass.Style != Cfg.GlassStyle || fontNow != FontKey || Theme.AccentOverride != WantedAccent())
             {
                 Glass.Style = Cfg.GlassStyle;
-                Theme.AccentOverride = Cfg.AccentColor;
-                if (fontNow != Cfg.Font) { fontNow = Cfg.Font; Theme.SetFont(fontNow == 1); foreach (var b in btns) b.Font = b == clock ? Theme.Clock : Theme.BarText; }
+                Glass.WarmCapture();
+                Theme.AccentOverride = WantedAccent();
+                if (fontNow != FontKey) { fontNow = FontKey; Theme.SetFont(fontNow); foreach (var b in btns) b.Font = b == clock ? Theme.Clock : Theme.BarText; }
                 Theme.Reload();
                 if (Cfg.CursorStyle >= 2) CustomCursors.Apply(Cfg.CursorStyle, Theme.Accent);
                 if (popup != null) popup.ApplyTheme();
@@ -220,6 +242,9 @@ class TopBar : Form
             ApplyShape();
             SyncWidgets();
             VolumeKeys.VolStyle = Cfg.OsdStyle; VolumeKeys.BrightStyle = Cfg.BrightStyle; VolumeKeys.Pos = Cfg.OsdPos; VolumeKeys.Enable(Cfg.VolumeOsd, S, this);
+            Lens.Enable(Cfg.CursorLens, Theme.Accent, S);
+            Meters.Enable(Cfg.ShowNet, Cfg.ShowUsage);
+            Kde.Enable(Cfg.PhoneLink);
         };
         Audio.Reset();
         if (Cfg.ShowMedia) Media.Start();
@@ -363,21 +388,6 @@ class TopBar : Form
         search.Pos = Cfg.ShowSearch ? 1 : 3;
         activities.Pos = Cfg.ActivitiesPos;
         status.Pos = Cfg.StatusPos;
-        var ps = Health.Phone; // over adb: battery and signal; a USB phone without debugging shows just its icon
-        phone.Icons.Clear();
-        phone.Colors.Clear();
-        phone.Text = null;
-        if (ps != null || usbPhone != null)
-        {
-            phone.Icons.Add(G.Phone); phone.Colors.Add(Color.White);
-            if (ps != null && ps.Signal >= 0) { phone.Icons.Add(((char)(0xE86C + ps.Signal)).ToString()); phone.Colors.Add(Color.White); } // 1..5 bars for level 0..4
-            if (ps != null && ps.Battery >= 0)
-            {
-                phone.Icons.Add(G.Battery(ps.Battery, ps.Charging)); phone.Colors.Add(ps.Charging ? Theme.BarGreen : ps.Battery <= 15 ? Color.FromArgb(255, 180, 171) : Color.White);
-                phone.Text = ps.Battery + "%";
-            }
-        }
-        phone.Pos = ps != null || usbPhone != null ? Cfg.StatusPos : 3;
         devices.Icons.Clear();
         devices.Colors.Clear();
         devices.Labels.Clear();
@@ -393,6 +403,11 @@ class TopBar : Form
         devices.Text = Peripherals.Count > 3 ? "+" + (Peripherals.Count - 3) : null; // more than 3: collapsed, click lists them all
         devices.Tip = Peripherals.Count > 0 ? string.Join("\n", Peripherals.ConvertAll(d => d.Name + " · " + d.Sub)) : "Connected devices";
         devices.Pos = Cfg.ShowDevices && Peripherals.Count > 0 ? Cfg.StatusPos : 3;
+        netBtn.Text = "\u2193 " + Meters.Speed(Meters.Down) + "   \u2191 " + Meters.Speed(Meters.Up);
+        netBtn.Pos = Cfg.ShowNet ? Cfg.StatusPos : 3;
+        usage.Text = UsageText(Meters.Cpu, Meters.Gpu, Meters.Ram);
+        usage.TextColor = Math.Max(Meters.Cpu, Math.Max(Meters.Gpu, Meters.Ram)) >= 90 ? Color.FromArgb(255, 180, 171) : Color.White; // something maxed out: soft red
+        usage.Pos = Cfg.ShowUsage && usage.Text.Length > 0 ? Cfg.StatusPos : 3;
         privacy.Icons.Clear();
         privacy.Colors.Clear();
         var ink = Color.FromArgb(12, 40, 22); // dark icons on the green pill, like Android
@@ -410,6 +425,7 @@ class TopBar : Form
         hint.Icons.Clear();
         hint.Colors.Clear();
         hint.Pos = hintKey == null ? 3 : Cfg.StatusPos;
+        if (hint.Pos < 3) netBtn.Pos = usage.Pos = 3; // one slot: a notification or suggestion takes the meters' place until it goes
         tileText = tileSub = null;
         if (hintKey != null)
         {
@@ -452,26 +468,13 @@ class TopBar : Form
     {
         net = NetKind();
         Peripherals = FindPeripherals();
-        if (adbBusy) return;
-        adbBusy = true; // adb takes ~100 ms+ (more if it must start its server): ask on a worker, list again only if it changed
-        System.Threading.ThreadPool.QueueUserWorkItem(_ =>
-        {
-            bool changed = Health.RefreshAdb() | Health.ReadPhone();
-            var ps = Health.Phone;
-            if (ps != null) Health.PhoneApps(ps.Serial); // cached once per phone so notification app names are ready
-            adbBusy = false;
-            if (changed) Ui(RefreshStatus);
-        }); // every minute: battery and signal
     }
-    volatile bool adbBusy;
 
     void AddIcon(string g, Color c) { status.Icons.Add(g); status.Colors.Add(c); }
 
     // Headphones on the default output, connected Bluetooth devices, game controllers, and removable USB drives.
     List<Periph> FindPeripherals()
     {
-        usbPhone = null; // phones have their own pill
-        foreach (var ph in Health.UsbPhones()) { usbPhone = ph.Key; break; }
         var list = new List<Periph>();
         if (!Cfg.ShowDevices) return list;
         if (Audio.Out != null && Audio.Out.Headphones)
@@ -502,119 +505,15 @@ class TopBar : Form
         return list;
     }
 
-    string usbPhone; // a phone plugged in over USB, debugging or not
-
-    Point Below(Btn b) { return PointToScreen(new Point((int)b.R.X, barH + (int)(6 * S))); }
-
-    // The phone pill's panel: opens immediately under the pill; notifications refresh in the background (~1 s).
-    volatile bool phoneBusy;
-    void ShowPhone()
+    // Quick settings' phone tab: pick files and send them over KDE Connect.
+    public void SendToPhone()
     {
-        var ps0 = Health.Phone;
-        if (ps0 == null)
-        {
-            TogglePopup(phone, () =>
-            {
-                var m = new MenuPopup(S, usbPhone);
-                m.Item(G.Folder, "Open the phone's files", "File Explorer", () => Process.Start("explorer.exe", "shell:MyComputerFolder"));
-                m.Item(G.Cast, "Screen, notifications and files", "Turn on USB debugging to use them here", () => PhoneSetup("Set up your phone", false));
-                return m.LayoutMenu();
-            });
-            return;
-        }
-        MenuPopup panel = null;
-        TogglePopup(phone, () =>
-        {
-            panel = new MenuPopup(S, ps0.Model);
-            var cached = Health.LastNotesSerial == ps0.Serial ? Health.LastNotes : null;
-            FillPhonePanel(panel, ps0, cached);
-            return panel.LayoutMenu();
-        });
-        if (panel == null || phoneBusy) return;
-        phoneBusy = true;
-        System.Threading.ThreadPool.QueueUserWorkItem(_ =>
-        {
-            var ps = Health.Phone ?? ps0;
-            var notes = Health.PhoneNotes(ps.Serial);
-            bool changed = Health.ReadPhone();
-            if (Health.Phone != null) ps = Health.Phone;
-            Health.PhoneApps(ps.Serial);
-            phoneBusy = false;
-            Ui(() =>
-            {
-                if (changed) RefreshStatus();
-                if (panel == null || panel.IsDisposed || !panel.Visible || popup != panel) return;
-                panel.ClearRows();
-                FillPhonePanel(panel, ps, notes);
-                panel.LayoutMenu();
-            });
-        });
-    }
-
-    void FillPhonePanel(MenuPopup m, Health.PhoneState ps, List<Health.PhoneNote> notes)
-    {
-        const int MaxNotes = 8; // shortcut: no scrolling; the rest are on the phone (the last row mirrors it)
-        string model = ps.Model, serial = ps.Serial;
-        string state = ps.Battery >= 0 ? ps.Battery + "%" + (ps.Charging ? " · charging" : "") : "Connected";
-        m.Item(G.Phone, state, (ps.Wireless ? "Wireless debugging" : "USB") + (ps.Signal >= 0 ? " · signal " + ps.Signal + " of 4" : ""), () => Mirror(model));
-        m.Button(G.Cast, "Mirror the phone's screen", () => Mirror(model));
-        m.Button("\uE7F4", "Desktop mode: the phone's desktop on a PC-sized screen (click again to search its apps)", () => DesktopMode(model));
-        m.Button("\uE724", "Send files to the phone's Download folder", () => SendFiles(serial));
-        if (notes == null) { m.Item("\uEA8F", "Reading notifications…", null, () => { }); return; }
-        if (notes.Count == 0) m.Item("\uEA8F", "No notifications", null, () => { });
-        for (int i = 0; i < notes.Count && i < MaxNotes; i++)
-        {
-            var n = notes[i];
-            var age = DateTime.Now - n.When;
-            string when = age.TotalMinutes < 1 ? "now" : age.TotalHours < 1 ? (int)age.TotalMinutes + " min" : age.TotalDays < 1 ? n.When.ToString("t") : n.When.ToString("MMM d");
-            string pkg = n.Pkg, app = Health.AppName(serial, pkg);
-            m.Item("\uEA8F", Cut(app + " · " + n.Title, 52), Cut((n.Text ?? "") + "  ·  " + when, 60), () => OpenPhoneApp(serial, model, pkg)); // EA8F: bell
-        }
-        if (notes.Count > MaxNotes) m.Item(G.Cast, "+" + (notes.Count - MaxNotes) + " more on the phone", null, () => Mirror(model));
+        if (popup != null) { var was = popup; popupOwner = null; popup = null; was.Dismiss(); } // quick settings steps aside
+        if (Kde.Phone == null) return;
+        using (var d = new OpenFileDialog { Title = "Send to phone", Multiselect = true }) if (d.ShowDialog(this) == DialogResult.OK) Kde.SendFiles(d.FileNames);
     }
 
     static string Cut(string t, int n) { t = t.Replace('\n', ' '); return t.Length <= n ? t : t.Substring(0, n - 1) + "…"; }
-
-    // A phone notification opens its app (on the phone's desktop when that's open, else on the phone) and shows the screen.
-    // shortcut: opens the app, not the notification's own target; adb can't fire another app's notification without root.
-    void OpenPhoneApp(string serial, string model, string pkg)
-    {
-        System.Threading.ThreadPool.QueueUserWorkItem(_ =>
-        {
-            if (Health.DesktopDisplay >= 0 && Health.DesktopSerial == serial) { Health.LaunchOnDesktop(pkg); return; }
-            Health.LaunchApp(serial, pkg, -1);
-            Health.RefreshAdb();
-            if (!Health.Mirror(model)) Ui(() => PhoneSetup(Health.Scrcpy() == null ? "scrcpy isn't installed" : "The phone isn't reachable over USB or wireless debugging", false));
-        });
-    }
-
-    void SendFiles(string serial)
-    {
-        string[] files;
-        using (var d = new OpenFileDialog { Title = "Send to phone", Multiselect = true })
-        {
-            if (d.ShowDialog(this) != DialogResult.OK) return;
-            files = d.FileNames;
-        }
-        PushFilesToPhone(serial, files);
-    }
-
-    void PushFilesToPhone(string serial, string[] files)
-    {
-        if (files == null || files.Length == 0) return;
-        string what = files.Length == 1 ? Path.GetFileName(files[0]) : files.Length + " files";
-        System.Threading.ThreadPool.QueueUserWorkItem(_ =>
-        {
-            string why = Health.Push(serial, files);
-            Ui(() =>
-            {
-                var m = new MenuPopup(S, why == null ? "Sent to your phone" : "Couldn't send " + what);
-                m.Item(why == null ? "\uE73E" : "\uE783", why == null ? what : why, why == null ? "In Downloads · click to open on phone" : null,
-                       () => { if (why == null) System.Threading.ThreadPool.QueueUserWorkItem(__ => { Health.OpenDownloads(serial); Mirror(null); }); }); // check mark / error
-                m.Open(Below(phone));
-            });
-        });
-    }
 
     Btn ResolveDropTarget(IDataObject data, Point clientPt)
     {
@@ -626,7 +525,6 @@ class TopBar : Form
         if (hit == clip && (hasText || hasFiles)) return clip;
         if (hit == notesBtn && (hasText || hasFiles)) return notesBtn;
         if (hit == search && (hasText || hasFiles)) return search;
-        if (hit == phone && hasFiles) return phone;
         if (hit == null && hasFiles && shelf.Pos < 3) return shelf; // dropping files on empty bar space shelves them
         return null;
     }
@@ -704,12 +602,6 @@ class TopBar : Form
             string q = !string.IsNullOrWhiteSpace(text) ? text.Trim() : (files != null && files.Length > 0 ? Path.GetFileNameWithoutExtension(files[0]) : "");
             if (q.Length > 0) Shell.Open(WebLink(q) ?? SearchPopup.Url(Cfg, q));
         }
-        else if (target == phone && files != null)
-        {
-            var ps = Health.Phone;
-            if (ps != null) PushFilesToPhone(ps.Serial, files);
-            else PhoneSetup("Turn on USB debugging to send files here", false);
-        }
     }
 
     void ShowDevices()
@@ -727,69 +619,26 @@ class TopBar : Form
         });
     }
 
-    // Both wait on adb, so they run on a worker; a phone that can't do it gets the setup steps instead.
-    void Mirror(string model) { System.Threading.ThreadPool.QueueUserWorkItem(_ => { Health.RefreshAdb(); if (!Health.Mirror(model)) Ui(() => PhoneSetup(Health.Scrcpy() == null ? "scrcpy isn't installed" : "The phone isn't reachable over USB or wireless debugging", false)); }); }
-    void DesktopMode(string model)
-    {
-        // Sized like this PC's screen and scaled like Windows (Android: 160 dpi = 100%), times the chosen size.
-        var b = Screen.PrimaryScreen.Bounds; // physical pixels: the bar is DPI aware
-        float k = Math.Min(1, 2560f / Math.Max(b.Width, b.Height)); // cap at 1440p: phone video encoders struggle above; same look, fewer pixels
-        int w = (int)(b.Width * k) / 8 * 8, h = (int)(b.Height * k) / 8 * 8, dpi = (int)Math.Round(160 * S * k * new[] { 0.8f, 1f, 1.25f }[Cfg.PhoneScale]);
-        string size = w + "x" + h + "/" + dpi;
-        System.Threading.ThreadPool.QueueUserWorkItem(_ =>
-        {
-            bool wasOpen = Health.DesktopDisplay >= 0;
-            string why = Health.Desktop(model, size);
-            if (why != null) { Ui(() => { if (why.StartsWith("Restart")) RestartNote(why); else PhoneSetup(why, true); }); return; }
-            if (!wasOpen) { System.Threading.ThreadPool.QueueUserWorkItem(__ => Health.PhoneApps(Health.DesktopSerial)); return; } // opening it is enough; read the apps now for a later click
-            var apps = Health.PhoneApps(Health.DesktopSerial); // already open: the button searches the phone's apps (the taskbar works too)
-            Ui(() =>
-            {
-                var p = new PhoneAppsPopup(S, model, apps, pkg => System.Threading.ThreadPool.QueueUserWorkItem(__ => Health.LaunchOnDesktop(pkg)));
-                p.ShowAt(new Rectangle(Below(phone), new Size(1, 1)));
-            });
-        });
-    }
-
-    // The settings are in; the phone reads them at start-up. Nothing else to do here.
-    void RestartNote(string why)
-    {
-        var m = new MenuPopup(S, "Desktop mode");
-        m.Item("", why, "Then click the desktop button again", () => { }); // E777: update/restart
-        m.Open(Below(phone));
-    }
-
-    // How to make any Android phone mirrorable (and desktop-ready). Steps are information only: clicking just closes.
-    void PhoneSetup(string why, bool desktop)
-    {
-        var m = new MenuPopup(S, why);
-        Action none = () => { };
-        if (Health.Scrcpy() == null) m.Item("", "Install scrcpy on this PC", "winget install Genymobile.scrcpy", none); // E896: download
-        m.Item(null, "1. Turn on Developer options", "Settings › About phone › tap Build number 7 times", none);
-        m.Item(null, "2. Turn on USB debugging", "Developer options › USB debugging (or Wireless debugging)", none);
-        m.Item(null, "3. Allow this PC", "Plug in and accept “Allow USB debugging” on the phone", none);
-        if (desktop)
-        {
-            m.Item(null, "4. Android 10 or newer", "Android 16+ shows the full desktop with a taskbar", none);
-            m.Item(null, "5. Full desktop on Pixel (optional)", "Developer options › Enable desktop experience features, restart", none);
-        }
-        m.Open(Below(phone));
-    }
-
     // Double-click empty bar space hides it (and gives the reserved screen space back); the tray icon restores it.
     // Detected here rather than via OnMouseDoubleClick, which this no-activate tool window never receives.
+    // Only truly empty space counts: not near any item (pills reach a little past them), and both clicks on one spot,
+    // so a quick double-click on a pill's edge or on a chip that just slid away doesn't hide the bar.
     DateTime lastEmptyClick;
-    void EmptyClick()
+    Point lastEmptyAt;
+    void EmptyClick(Point at)
     {
+        foreach (var b in btns) if (b.Pos < 3 && RectangleF.Inflate(b.R, 16 * S, 0).Contains(at)) { lastEmptyClick = DateTime.MinValue; return; }
         var now = DateTime.Now;
-        if ((now - lastEmptyClick).TotalMilliseconds <= SystemInformation.DoubleClickTime) { lastEmptyClick = DateTime.MinValue; SetHidden(true); }
-        else lastEmptyClick = now;
+        if ((now - lastEmptyClick).TotalMilliseconds <= SystemInformation.DoubleClickTime && Math.Abs(at.X - lastEmptyAt.X) <= 4 * S && Math.Abs(at.Y - lastEmptyAt.Y) <= 4 * S)
+        { lastEmptyClick = DateTime.MinValue; SetHidden(true, "double-click on empty bar"); }
+        else { lastEmptyClick = now; lastEmptyAt = at; }
     }
 
-    void SetHidden(bool h)
+    void SetHidden(bool h, string why)
     {
         if (h == hidden) return;
         hidden = h;
+        Log((h ? "bar hidden: " : "bar shown: ") + why);
         if (popup != null) popup.Close();
         var d = Data();
         if (h) { Native.SHAppBarMessage(ABM_REMOVE, ref d); Hide(); }
@@ -801,7 +650,7 @@ class TopBar : Form
         if (popup != null) popup.Close();
         var m = new MenuPopup(S, null);
         m.Item(G.Settings, "UpBar settings", OpenSettings);
-        m.Item(G.Hidden, "Hide bar", () => SetHidden(true));
+        m.Item(G.Hidden, "Hide bar", () => SetHidden(true, "bar menu"));
         m.Item(G.Close, "Quit top bar", Close);
         m.Open(at);
     }
@@ -809,7 +658,7 @@ class TopBar : Form
     void TrayMenu()
     {
         var m = new MenuPopup(S, null);
-        m.Item(hidden ? G.Visible : G.Hidden, hidden ? "Show bar" : "Hide bar", () => SetHidden(!hidden));
+        m.Item(hidden ? G.Visible : G.Hidden, hidden ? "Show bar" : "Hide bar", () => SetHidden(!hidden, "tray menu"));
         m.Item(G.Settings, "Settings", OpenSettings);
         m.Item(G.Close, "Quit top bar", Close);
         m.Open(Cursor.Position);
@@ -911,7 +760,7 @@ class TopBar : Form
             g.SmoothingMode = rad > 0 ? SmoothingMode.AntiAlias : SmoothingMode.None; // square bar: smoothing would leave its edge rows half see-through (a faint line)
             using (var p = Native.RoundExact(body, rad))
             {
-                var barColor = Glass.Style == 1 ? Theme.Mix(Color.FromArgb(18, 17, 22), Theme.Accent, 0.12f) : Glass.Style == 0 ? Color.FromArgb(24, 24, 27) : Color.FromArgb(16, 16, 18);
+                var barColor = Glass.Style == 11 ? Color.FromArgb(8, 8, 10) : Glass.Style == 10 ? Color.FromArgb(34, 45, 40) : Glass.Style == 9 ? Color.FromArgb(4, 10, 6) : Glass.Style == 1 ? Theme.Mix(Color.FromArgb(18, 17, 22), Theme.Accent, 0.12f) : Glass.Style == 0 ? Color.FromArgb(24, 24, 27) : Color.FromArgb(16, 16, 18);
                 if (!appColor.IsEmpty) Native.Fill(g, p, appColor); // matching the maximized app
                 else if (ClearNow)
                 {
@@ -923,11 +772,13 @@ class TopBar : Form
                 if (FloatNow) { var edge = new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f); using (var pe = Native.RoundExact(edge, rad)) Native.Gloss(g, pe, edge, S, 0.6f); }
             }
             g.SmoothingMode = SmoothingMode.AntiAlias;
+            if (Glass.Style == 1) PaintMaterialChips(g);
             if (spotA > 0.01f && spotW > 2) // liquid sliding hover capsule
             {
                 var sr = new RectangleF(spotX, 3 * S, spotW, barH - 6 * S);
                 int sa = (int)(34 * Math.Min(1f, spotA));
-                using (var sp = Native.Round(sr, sr.Height / 2)) { Native.Fill(g, sp, Ink(Color.FromArgb(sa, 255, 255, 255))); Native.Gloss(g, sp, sr, S, sa / 55f * 0.7f); }
+                var tint = Glass.Style == 1 ? Theme.Mix(Color.White, Theme.Accent, 0.45f) : Color.White; // Material: an accent state layer
+                using (var sp = Native.Round(sr, sr.Height / 2)) { Native.Fill(g, sp, Ink(Color.FromArgb(sa, tint))); Native.Gloss(g, sp, sr, S, sa / 55f * 0.7f); }
             }
             foreach (var b in btns)
             {
@@ -961,6 +812,52 @@ class TopBar : Form
             }
         }
         Native.Blit(e.Graphics, buf);
+    }
+
+    Color WantedAccent() { return Cfg.WallAccent ? DesktopWidget.WallpaperAccent() : Cfg.AccentColor; } // Empty = the Windows accent
+
+    // "CPU 12%   GPU 30%   RAM 54%"; a figure that isn't known yet (or a PC without GPU counters) is left out.
+    public static string UsageText(int cpu, int gpu, int ram)
+    {
+        var parts = new List<string>();
+        if (cpu >= 0) parts.Add("CPU " + cpu + "%");
+        if (gpu >= 0) parts.Add("GPU " + gpu + "%");
+        if (ram >= 0) parts.Add("RAM " + ram + "%");
+        return string.Join("   ", parts);
+    }
+
+    // Material You: the bar's items sit in tonal pills (M3 surface containers), one per run of neighbouring items,
+    // instead of on one strip; the run holding the open popup's button takes the stronger secondary-container tone.
+    void PaintMaterialChips(Graphics g)
+    {
+        var runs = new List<RectangleF>(); var hot = new List<bool>(); var clockRun = new List<bool>();
+        var shown = new List<Btn>();
+        foreach (var b0 in btns) if (b0.R.Width >= 1) shown.Add(b0);
+        shown.Sort((p, q) => p.R.X.CompareTo(q.R.X));
+        foreach (var b in shown)
+        {
+            int n = runs.Count;
+            bool open = b == popupOwner && popup != null;
+            if (n > 0 && b.R.X - runs[n - 1].Right < 14 * S && b != clock && !clockRun[n - 1]) { runs[n - 1] = RectangleF.Union(runs[n - 1], b.R); hot[n - 1] |= open; }
+            else { runs.Add(b.R); hot.Add(open); clockRun.Add(b == clock); } // the clock is the hero: a pill of its own
+        }
+        float h = barH - 6 * S, y = (barH - h) / 2;
+        var surface = InkDark ? Theme.Mix(Color.FromArgb(250, 248, 252), Theme.Accent, 0.14f) : Theme.Mix(Color.FromArgb(52, 50, 58), Theme.Accent, 0.2f); // M3 dark surface-container-high: clearly lifted off the bar
+        var raised = InkDark ? Theme.Mix(Color.White, Theme.Accent, 0.3f) : Theme.Mix(Color.FromArgb(52, 50, 58), Theme.Accent, 0.45f);
+        for (int i = 0; i < runs.Count; i++)
+        {
+            var r = new RectangleF(runs[i].X - 4 * S, y, runs[i].Width + 8 * S, h);
+            var fill = clockRun[i] ? (InkDark ? Theme.Mix(Color.White, Theme.Accent, 0.42f) : Theme.Mix(Color.FromArgb(40, 38, 46), Theme.Accent, 0.62f)) : hot[i] ? raised : surface; // primary container
+            using (var p = Native.Round(r, h / 2)) Native.Fill(g, p, Color.FromArgb(InkDark ? 215 : 230, fill));
+        }
+        // M3 Expressive press: the pressed item's state layer squares its corners off, then springs back round.
+        foreach (var b in shown)
+        {
+            if (b.PressA < 0.01f) continue;
+            float pa = Math.Min(1, b.PressA);
+            var r = new RectangleF(b.R.X - 2 * S, y + 2 * S, b.R.Width + 4 * S, h - 4 * S);
+            using (var p = Native.Round(r, r.Height / 2 + (6 * S - r.Height / 2) * pa)) Native.Fill(g, p, Ink(Color.FromArgb((int)(40 * pa), Theme.Mix(Color.White, Theme.Accent, 0.4f))));
+        }
     }
 
     // Traffic lights, macOS-style: close, minimize, restore; their symbols show while the pointer is over them.
@@ -1126,11 +1023,24 @@ class TopBar : Form
 
     // A full-screen window on the primary screen hides the bar (and anything hanging from it); it returns on exit.
     bool hiddenForFullscreen;
+    // shortcut: a plain text log of why the bar hid or came back, kept under 64 KB; drop once hiding is understood.
+    public static void Log(string line)
+    {
+        try
+        {
+            string f = App.File("upbar.log");
+            if (File.Exists(f) && new FileInfo(f).Length > 65536) File.Delete(f);
+            File.AppendAllText(f, DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "  " + line + Environment.NewLine);
+        }
+        catch (IOException) { } catch (UnauthorizedAccessException) { }
+    }
+
     void FullscreenCheck()
     {
         bool fs = Native.FullscreenOnPrimary(Handle);
         if (fs == hiddenForFullscreen) return;
         hiddenForFullscreen = fs;
+        Log(fs ? "bar hidden: full-screen window on the main screen" : "bar shown: full screen ended");
         if (fs)
         {
             CloseTile();
@@ -1181,7 +1091,7 @@ class TopBar : Form
         if (b == spaces && e.Button == MouseButtons.Left) { Desktops.Go(Math.Max(0, Math.Min(Desktops.Count - 1, (int)((e.X - b.R.X - 10 * S) / (14 * S))))); return; }
         if (b == hint && e.Button == MouseButtons.Right) { if (hintKey == "note" || hintKey == "link") { note = null; link = null; noteTimer.Stop(); } else if (hintKey == "done") doneUntil = DateTime.MinValue; else dismissed.Add(hintKey); RefreshStatus(); return; } // dismiss the chip
         if (b != null) { if (b.Click != null) b.Click(); }
-        else if (e.Button == MouseButtons.Left) EmptyClick();
+        else if (e.Button == MouseButtons.Left) EmptyClick(e.Location);
         if (e.Button == MouseButtons.Right) BarMenu(PointToScreen(e.Location)); // right-click anywhere on the bar
     }
 
@@ -1333,7 +1243,7 @@ class TopBar : Form
     // deeper shade so they keep their contrast. Dark colours (e.g. the privacy pill's icons) are left alone.
     Color Ink(Color c)
     {
-        if (!InkDark) return c;
+        if (!InkDark) return Glass.Style == 9 && c.R == 255 && c.G == 255 && c.B == 255 ? Color.FromArgb(c.A, 150, 255, 170) : c; // Terminal: phosphor text
         if (c.R == 255 && c.G == 255 && c.B == 255) return Color.FromArgb(c.A, 28, 27, 31);
         return Native.Luma(c) > 0.45f ? Color.FromArgb(c.A, c.R * 55 / 100, c.G * 55 / 100, c.B * 55 / 100) : c;
     }
@@ -1526,6 +1436,9 @@ class TopBar : Form
         tray.Dispose();
         Hooks(false);
         VolumeKeys.Enable(false, S, null);
+        Lens.Enable(false, Color.Empty, S);
+        Meters.Enable(false, false);
+        Kde.Enable(false);
         DbMeter.Stop(); // let go of the microphone
         UnregisterHotKey(Handle, 1);
         foreach (var h in clearHooks) Native.UnhookWinEvent(h);
@@ -1544,9 +1457,9 @@ class TopBar : Form
         if (m.Msg == 0x218 && (int)m.WParam == 0xA) RefreshStatus();               // WM_POWERBROADCAST / power status change
         if (m.Msg == 0x219) { debounce.Stop(); debounce.Start(); }                 // WM_DEVICECHANGE: coalesce bursts
         if (m.Msg == 0x0312 && (int)m.WParam == 1) OpenNotes(true);                // WM_HOTKEY: Alt+N
-        if (m.Msg == 0x031D && !Clip.Capture()) clipRetry.Start();                 // WM_CLIPBOARDUPDATE
+        if (m.Msg == 0x031D) { if (!Clip.Capture()) clipRetry.Start(); Kde.OnClipboard(); }                 // WM_CLIPBOARDUPDATE
         if (m.Msg == 0x031D && Cfg.SmartHints) CopiedLink();
-        if (m.Msg == 0x1A && (int)m.WParam == 0x14) { DesktopWidget.ReloadWallpaper(); ThemeWidgets(); Invalidate(); } // SPI_SETDESKWALLPAPER: widgets redraw their blurred wallpaper
+        if (m.Msg == 0x1A && (int)m.WParam == 0x14) { DesktopWidget.ReloadWallpaper(); if (Cfg.WallAccent) Cfg.Apply(); else ThemeWidgets(); Invalidate(); } // SPI_SETDESKWALLPAPER: widgets redraw their blurred wallpaper
         if (m.Msg == 0x1A && m.LParam != IntPtr.Zero && Marshal.PtrToStringUni(m.LParam) == "ImmersiveColorSet") // light/dark or accent changed
         {
             Theme.Reload();
@@ -1628,6 +1541,21 @@ static class SelfTest
         for (int i = 0; i < 200; i++) Theme.B(Color.FromArgb(i, 10, 20));
         try { using (var bmp = new Bitmap(2, 2)) using (var g = Graphics.FromImage(bmp)) g.FillRectangle(held, 0, 0, 2, 2); }
         catch (ArgumentException) { fails++; }
+        // Lens zoom: one step per wheel notch, clamped, no change without a delta.
+        if (Lens.Step(200, 120) != 225 || Lens.Step(200, -120) != 175 || Lens.Step(Lens.MaxZoom, 120) != Lens.MaxZoom || Lens.Step(Lens.MinZoom, -240) != Lens.MinZoom || Lens.Step(200, 0) != 200 || Lens.GaugeFraction(Lens.MinZoom) != 0f || Lens.GaugeFraction(Lens.MaxZoom) != 1f || Lens.GaugeFraction(9999) != 1f) fails++;
+        if (TopBar.UsageText(12, -1, 54) != "CPU 12%   RAM 54%" || TopBar.UsageText(-1, -1, -1) != "" || Meters.Speed(0) != "0 KB/s" || Meters.Speed(1536) != "2 KB/s" || Meters.Speed(1.5 * 1024 * 1024) != "1.5 MB/s") fails++;
+        { var red = DesktopWidget.PickAccent(new[] { Color.FromArgb(200, 30, 30), Color.FromArgb(190, 40, 35), Color.Gray, Color.FromArgb(20, 60, 200) }); if (red.R < 150 || red.G > 120 || red.B > 120) fails++; }
+        if (!DesktopWidget.PickAccent(new[] { Color.Gray, Color.White, Color.Black }).IsEmpty) fails++;
+        if (!Symbols.AllValid()) fails++;
+        { // KDE Connect packets: one JSON line with type and body; payload port only for file offers
+            var kp = Kde.Parse(Kde.Packet("kdeconnect.ping", new Dictionary<string, object> { { "message", "hi" } }, 0, 0).TrimEnd('\n'));
+            if (kp == null || (string)kp["type"] != "kdeconnect.ping" || (string)((Dictionary<string, object>)kp["body"])["message"] != "hi" || kp.ContainsKey("payloadSize")) fails++;
+            var kf = Kde.Parse(Kde.Packet("kdeconnect.share.request", new Dictionary<string, object>(), 42, 1739));
+            if (kf == null || Convert.ToInt64(kf["payloadSize"]) != 42 || Convert.ToInt32(((Dictionary<string, object>)kf["payloadTransferInfo"])["port"]) != 1739) fails++;
+            if (Kde.Packet("kdeconnect.ping", new Dictionary<string, object>(), 0, 0).IndexOf('\n') != Kde.Packet("kdeconnect.ping", new Dictionary<string, object>(), 0, 0).Length - 1) fails++;
+        }
+        if (Meters.CpuPercent(25, 100) != 75 || Meters.CpuPercent(0, 0) != 0 || Meters.CpuPercent(200, 100) != 0) fails++;
+        { var lc = new Config(); lc.Parse("cursorLens=True\nlensZoom=9999\n"); if (!lc.CursorLens || lc.LensZoom != Lens.MaxZoom) fails++; }
         // Squircle icon file: valid ICONDIR with 5 PNG entries, and a pastel (light) tint.
         string tmp = Path.Combine(Path.GetTempPath(), "topbar-selftest.ico");
         using (var art = new Bitmap(256, 256)) Squircles.WriteIco(art, tmp);
@@ -1667,8 +1595,15 @@ static class SelfTest
         if (!(TopBar.LowBattery(50, false, false).IsEmpty && TopBar.LowBattery(15, true, false).IsEmpty && !TopBar.LowBattery(25, false, false).IsEmpty && TopBar.LowBattery(30, false, false).IsEmpty && TopBar.LowBattery(25, false, false).G > 120
               && TopBar.LowBattery(8, false, false).R == 255 && TopBar.LowBattery(8, false, false).G < 120)) fails++; // low battery colours
         if (!(Math.Abs(VolumeKeys.Step(0.5f, 0xAF) - 0.52f) < 0.001f && VolumeKeys.Step(1f, 0xAF) == 1 && VolumeKeys.Step(0.01f, 0xAE) == 0 && Math.Abs(VolumeKeys.Step(0.33f, 0xAE) - 0.32f) < 0.001f)) fails++; // volume steps
+        { var us = new int[9]; for (int i = 0; i < 9; i++) us[i] = (i % 3) * 100 << 16; var ud = new int[16]; LensSource.Up2(us, 3, 3, ud, 4, 4);
+          if (((ud[1] >> 16) & 255) != 25 || ((ud[2] >> 16) & 255) != 75 || ((ud[3] >> 16) & 255) != 125 || ((ud[13] >> 16) & 255) != 25 || ud[0] != unchecked((int)0xFF000000)) fails++; } // glass: the 2x enlargement weighs 1/4, 3/4
+        { var cc2 = new Config(); cc2.Parse("cursorShape=99\ntextCursor=2"); var cr = new Config(); cr.Parse(cc2.Serialize()); if (cr.CursorShape != CustomCursors.Shapes.Length - 1 || cr.TextCursor != 2) fails++; } // cursor shapes: clamped and saved
+        { var rz = new Config(); rz.Parse("height=40\nwidget.clock.on=1\naccent=#112233"); rz.Reset(); if (rz.Height != 30 || rz.WidgetOn("clock") || rz.Accent != "" || rz.GlassClarity != 75) fails++; } // reset all settings
+        { var gc = new Config(); gc.Parse("glassClarity=140"); var gq = new Config(); gq.Parse(gc.Serialize()); if (gq.GlassClarity != 100) fails++; } // glass transparency: clamped and saved
         { var oc = new Config(); oc.Parse("osdStyle=9\nbrightStyle=1\nosdPos=3"); var rc = new Config(); rc.Parse(oc.Serialize()); if (rc.OsdStyle != 2 || rc.BrightStyle != 1 || rc.OsdPos != 3) fails++; } // pop-up styles and position: clamped and saved
         if (Native.StyleRound.Length != Glass.StyleNames.Length) fails++; // a roundness for every style
+        using (var sq = Native.RoundExact(new RectangleF(10, 10, 100, 40), 8)) using (var sw = Native.Wobble(sq, 1.5f, 3)) using (var sw2 = Native.Wobble(sq, 1.5f, 3))
+        { var wb = sw.GetBounds(); if (sw.PointCount < 40 || wb.X < 8 || wb.Right > 112 || wb.Y < 8 || wb.Bottom > 52 || sw2.PathPoints[7] != sw.PathPoints[7]) fails++; } // sketch outlines: hug the shape, same every repaint
         if (VolumeOsd.Spot(new Rectangle(0, 0, 1000, 800), new Size(100, 200), 3, 1) != new Point(876, 300) || VolumeOsd.Spot(new Rectangle(0, 0, 1000, 800), new Size(100, 200), 0, 1) != new Point(450, 552)) fails++; // pop-up placement
         if (!(TopBar.Suggest(25, false, false, false, false) == "charge" && TopBar.Suggest(25, true, false, false, false) == null && TopBar.Suggest(80, false, true, true, true) == "muted"
               && TopBar.Suggest(80, false, true, false, true) == "offline" && TopBar.Suggest(100, true, false, false, false) == "full" && TopBar.Suggest(-1, false, false, false, false) == null)) fails++; // suggestions

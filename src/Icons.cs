@@ -437,6 +437,9 @@ static class CustomCursors
     const uint SPI_SETCURSORS = 0x0057;
     const string RegPath = @"Control Panel\Cursors";
     public static readonly string[] Names = { "Original", "Dark", "Accent", "Minimal", "Neon" };
+    public static readonly string[] Shapes = { "Dart", "Classic", "Droplet", "Arrowhead", "Orb", "Pixel" };
+    public static readonly string[] TextShapes = { "Bar", "I-beam", "Caret", "Block" };
+    public static int Shape, TextShape; // set from the config before Apply
     static readonly string[] Roles = { "Arrow", "Hand", "IBeam", "Wait", "AppStarting", "Crosshair", "SizeWE", "SizeNS", "SizeNWSE", "SizeNESW", "SizeAll", "No" };
 
     static string Dir { get { return App.File("cursors"); } }
@@ -448,13 +451,15 @@ static class CustomCursors
         try
         {
             Directory.CreateDirectory(Dir);
+            if (App.Packaged) { ApplyLive(style, accent); return; }
             SaveBackupOnce();
             using (var k = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(RegPath))
             {
                 foreach (var role in Roles)
                 {
                     int hx, hy;
-                    string curPath = Path.Combine(Dir, role.ToLowerInvariant() + "-s" + style + ".cur");
+                    // the file name carries the shape: Windows keeps a loaded cursor per path
+                    string curPath = Path.Combine(Dir, role.ToLowerInvariant() + "-s" + style + (role == "IBeam" ? "-t" + TextShape : "-p" + Shape) + ".cur");
                     using (var bmp = DrawRole(role, style, accent, out hx, out hy))
                         WriteCur(bmp, hx, hy, curPath);
                     k.SetValue(role, curPath, Microsoft.Win32.RegistryValueKind.ExpandString);
@@ -463,6 +468,24 @@ static class CustomCursors
             SystemParametersInfo(SPI_SETCURSORS, 0, IntPtr.Zero, 3); // SPIF_UPDATEINIFILE | SPIF_SENDCHANGE
         }
         catch (Exception) { }
+    }
+
+    // Store build: no registry writes (no unvirtualizedResources). SetSystemCursor swaps each cursor for this session;
+    // UpBar re-applies at start, and Undo's SPI_SETCURSORS reloads the user's own scheme from the registry.
+    [DllImport("user32.dll")] static extern bool SetSystemCursor(IntPtr cur, uint id);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr LoadCursorFromFile(string path);
+    static readonly uint[] Ids = { 32512, 32649, 32513, 32514, 32650, 32515, 32644, 32645, 32642, 32643, 32646, 32648 }; // OCR_* in Roles order
+    static void ApplyLive(int style, Color accent)
+    {
+        for (int i = 0; i < Roles.Length; i++)
+        {
+            int hx, hy;
+            string curPath = Path.Combine(Dir, Roles[i].ToLowerInvariant() + "-s" + style + (Roles[i] == "IBeam" ? "-t" + TextShape : "-p" + Shape) + ".cur");
+            using (var bmp = DrawRole(Roles[i], style, accent, out hx, out hy))
+                WriteCur(bmp, hx, hy, curPath);
+            var h = LoadCursorFromFile(curPath);
+            if (h != IntPtr.Zero) SetSystemCursor(h, Ids[i]); // the system takes ownership of h
+        }
     }
 
     static void SaveBackupOnce()
@@ -500,15 +523,30 @@ static class CustomCursors
         catch (Exception) { }
     }
 
+    // A cursor as Settings shows it, in any shape, without touching the cursors in use (UI thread).
+    public static Bitmap Preview(string role, int style, int shape, int text, Color accent)
+    {
+        int s0 = Shape, t0 = TextShape, hx, hy;
+        Shape = shape; TextShape = text;
+        try { return DrawRole(role, style, accent, out hx, out hy); }
+        finally { Shape = s0; TextShape = t0; }
+    }
+
+    // Fill and outline of a cursor colour style (rim Empty: none).
+    public static void Colors(int style, Color accent, out Color body, out Color rim)
+    {
+        Color dark = Color.FromArgb(248, 22, 22, 26);
+        body = style == 2 ? accent : style == 3 ? dark : style == 4 ? Color.FromArgb(235, 14, 15, 22) : dark;
+        rim = style == 3 ? Color.Empty : style == 4 ? Theme.Mix(accent, Color.White, 0.28f) : style == 2 && Native.Luma(accent) > 0.6f ? dark : Color.White;
+    }
+
     // Draws a role on a 128x128 supersampled canvas; hotX/hotY are in 128x128 coordinates.
     static Bitmap DrawRole(string role, int style, Color accent, out int hotX, out int hotY)
     {
         var b = new Bitmap(128, 128, PixelFormat.Format32bppArgb);
-        bool borderless = style == 3; // Minimal: tailless, borderless, dark colour
-        Color dark = Color.FromArgb(248, 22, 22, 26);
-        Color body = style == 2 ? accent : style == 3 ? dark : style == 4 ? Color.FromArgb(235, 14, 15, 22) : dark;
-        Color rim = borderless ? Color.Empty : style == 4 ? Theme.Mix(accent, Color.White, 0.28f) : style == 2 && Native.Luma(accent) > 0.6f ? dark : Color.White;
-        Color badge = style == 3 ? dark : accent;
+        Color body, rim;
+        Colors(style, accent, out body, out rim);
+        Color badge = style == 3 ? Color.FromArgb(248, 22, 22, 26) : accent;
         hotX = 64; hotY = 64;
         using (var g = Graphics.FromImage(b))
         {
@@ -517,22 +555,16 @@ static class CustomCursors
             switch (role)
             {
                 case "Arrow":
-                    hotX = 16; hotY = 12;
-                    DrawPointer(g, style, body, rim, badge, false, false);
-                    break;
                 case "Hand":
-                    hotX = 16; hotY = 12;
-                    DrawPointer(g, style, body, rim, badge, true, false);
-                    break;
                 case "AppStarting":
-                    hotX = 16; hotY = 12;
-                    DrawPointer(g, style, body, rim, badge, false, true);
+                    if (Shape == 4) { hotX = hotY = 50; } else { hotX = 16; hotY = 12; } // the orb points with its centre
+                    DrawPointer(g, style, body, rim, badge, role == "Hand", role == "AppStarting");
                     break;
                 case "Wait":
                     DrawSpinner(g, 64, 64, 36, 11, body, rim, badge);
                     break;
                 case "IBeam":
-                    DrawIBeam(g, body, rim, badge);
+                    DrawIBeam(g, style, body, rim, badge);
                     break;
                 case "Crosshair":
                     DrawCrosshair(g, body, rim, badge);
@@ -584,36 +616,70 @@ static class CustomCursors
         return p;
     }
 
+    // Pointer outlines on the 128 canvas; every shape but the orb has its tip at (16, 12).
+    static GraphicsPath PointerPath(int shape, bool hand)
+    {
+        switch (shape)
+        {
+            case 1: // Classic: an arrow with a tail
+                return RoundedPoly(new[] { new PointF(16, 12), new PointF(16, 92), new PointF(36, 74), new PointF(50, 104), new PointF(64, 98), new PointF(50, 68), new PointF(76, 66) }, new[] { 3f, 6f, 3f, 5f, 5f, 3f, 6f });
+            case 2: // Droplet: a soft teardrop leaning on its point
+            {
+                var p = new GraphicsPath();
+                p.AddBezier(16, 12, 30, 18, 78, 34, 78, 62);
+                p.AddBezier(78, 62, 78, 82, 62, 92, 46, 92);
+                p.AddBezier(46, 92, 28, 92, 18, 78, 18, 60);
+                p.AddBezier(18, 60, 18, 40, 12, 22, 16, 12);
+                p.CloseFigure();
+                return p;
+            }
+            case 3: // Arrowhead: a slim paper plane with a deep notch
+                return RoundedPoly(new[] { new PointF(16, 12), new PointF(30, 96), new PointF(44, 62), new PointF(84, 52) }, new[] { 3f, 7f, 5f, 7f });
+            case 4: // Orb: a dot (bigger over links)
+            {
+                var p = new GraphicsPath();
+                float r = hand ? 27 : 20;
+                p.AddEllipse(50 - r, 50 - r, 2 * r, 2 * r);
+                return p;
+            }
+            case 5: // Pixel: a blocky retro arrow, 7 px steps
+            {
+                var u = new[] { 0,0, 1,0, 1,1, 2,1, 2,2, 3,2, 3,3, 4,3, 4,4, 5,4, 5,5, 6,5, 6,6, 7,6, 7,7, 8,7, 8,8, 5,8, 5,9, 6,9, 6,10, 7,10, 7,12, 5,12, 5,11, 4,11, 4,10, 3,10, 3,9, 2,9, 2,10, 1,10, 1,11, 0,11 };
+                var pts = new PointF[u.Length / 2];
+                for (int i = 0; i < pts.Length; i++) pts[i] = new PointF(16 + u[2 * i] * 7, 12 + u[2 * i + 1] * 7);
+                var p = new GraphicsPath();
+                p.AddPolygon(pts);
+                return p;
+            }
+            default: // Dart: tailless, crisp tip, rounded wings and a smooth concave notch
+                return RoundedPoly(new[] { new PointF(16, 12), new PointF(16, 90), new PointF(43, 68), new PointF(80, 64) }, new[] { 3.5f, 11f, 12f, 11f });
+        }
+    }
+
     static void DrawPointer(Graphics g, int style, Color body, Color rim, Color badge, bool linkBadge, bool busyRing)
     {
-        // Tailless sculpted dart: crisp tip at (16, 12), rounded wings and smooth concave notch at (43, 68).
-        var pts = new[]
-        {
-            new PointF(16, 12),
-            new PointF(16, 90),
-            new PointF(43, 68),
-            new PointF(80, 64)
-        };
-        var rads = new[] { 3.5f, 11f, 12f, 11f };
-        using (var path = RoundedPoly(pts, rads))
+        bool orb = Shape == 4;
+        var join = Shape == 5 ? LineJoin.Miter : LineJoin.Round;
+        using (var path = PointerPath(Shape, linkBadge))
         {
             var st = g.Save();
             g.TranslateTransform(2.5f, 4f);
             using (var sh = new SolidBrush(Color.FromArgb(50, 0, 0, 0))) g.FillPath(sh, path);
             g.Restore(st);
             if (style == 4) // Neon outer glow
-                using (var glow = new Pen(Color.FromArgb(115, badge), 14) { LineJoin = LineJoin.Round }) g.DrawPath(glow, path);
-            using (var fill = new SolidBrush(body)) g.FillPath(fill, path);
+                using (var glow = new Pen(Color.FromArgb(115, badge), 14) { LineJoin = join }) g.DrawPath(glow, path);
+            // the orb sits over what it points at, so it lets a little through
+            using (var fill = new SolidBrush(orb && style != 2 ? Color.FromArgb(style == 3 ? 200 : 170, body) : body)) g.FillPath(fill, path);
             if (!rim.IsEmpty)
-                using (var pen = new Pen(rim, 5.5f) { LineJoin = LineJoin.Round }) g.DrawPath(pen, path);
+                using (var pen = new Pen(rim, 5.5f) { LineJoin = join }) g.DrawPath(pen, path);
         }
-        if (linkBadge)
+        if (linkBadge && !orb) // the orb shows links by growing instead
         {
             using (var sh = new SolidBrush(Color.FromArgb(55, 0, 0, 0))) g.FillEllipse(sh, 69, 21, 32, 32);
             using (var fill = new SolidBrush(badge)) g.FillEllipse(fill, 67, 18, 32, 32);
             if (!rim.IsEmpty) using (var pen = new Pen(rim, 4.5f)) g.DrawEllipse(pen, 67, 18, 32, 32);
         }
-        if (busyRing) DrawSpinner(g, 88, 38, 20, 7f, body, rim, badge);
+        if (busyRing) { if (orb) DrawSpinner(g, 50, 50, 30, 7f, body, rim, badge); else DrawSpinner(g, 88, 38, 20, 7f, body, rim, badge); }
     }
 
     static void DrawSpinner(Graphics g, float cx, float cy, float r, float stroke, Color body, Color rim, Color badge)
@@ -622,22 +688,45 @@ static class CustomCursors
         using (var fg = new Pen(badge, stroke) { StartCap = LineCap.Round, EndCap = LineCap.Round }) g.DrawArc(fg, cx - r, cy - r, 2 * r, 2 * r, -90, 250);
     }
 
-    static void DrawIBeam(Graphics g, Color body, Color rim, Color badge)
+    // Text cursor (TextShape): 0 a plain rounded bar, 1 an I-beam with soft curled ends, 2 a caret with a dot where
+    // the text goes, 3 a block like a terminal's.
+    static void DrawIBeam(Graphics g, int style, Color body, Color rim, Color badge)
     {
-        if (!rim.IsEmpty)
-            using (var outline = new Pen( rim, 10) { StartCap = LineCap.Round, EndCap = LineCap.Round })
-            {
-                g.DrawLine(outline, 64, 24, 64, 104);
-                g.DrawLine(outline, 48, 24, 80, 24);
-                g.DrawLine(outline, 48, 104, 80, 104);
-            }
-        using (var inner = new Pen(body, 6f) { StartCap = LineCap.Round, EndCap = LineCap.Round })
+        Action<GraphicsPath, float> stroke = (p, w) =>
         {
-            g.DrawLine(inner, 64, 24, 64, 104);
-            g.DrawLine(inner, 48, 24, 80, 24);
-            g.DrawLine(inner, 48, 104, 80, 104);
-        }
-        using (var b = new SolidBrush(badge)) g.FillEllipse(b, 58, 58, 12, 12);
+            if (style == 4) using (var glow = new Pen(Color.FromArgb(115, badge), w + 8) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round }) g.DrawPath(glow, p);
+            if (!rim.IsEmpty) using (var outline = new Pen(rim, w + 4.5f) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round }) g.DrawPath(outline, p);
+            using (var inner = new Pen(body, w) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round }) g.DrawPath(inner, p);
+        };
+        using (var p = new GraphicsPath())
+            switch (TextShape)
+            {
+                case 1:
+                    p.AddBezier(48, 24, 58, 24, 64, 28, 64, 38); p.StartFigure();
+                    p.AddBezier(80, 24, 70, 24, 64, 28, 64, 38); p.StartFigure();
+                    p.AddLine(64, 38, 64, 90); p.StartFigure();
+                    p.AddBezier(48, 104, 58, 104, 64, 100, 64, 90); p.StartFigure();
+                    p.AddBezier(80, 104, 70, 104, 64, 100, 64, 90);
+                    stroke(p, 5.5f);
+                    break;
+                case 2:
+                    p.AddLine(60, 28, 60, 96);
+                    stroke(p, 6.5f);
+                    using (var dot = new SolidBrush(style == 3 ? body : badge)) g.FillEllipse(dot, 66, 92, 12, 12);
+                    break;
+                case 3:
+                    using (var block = RoundedPoly(new[] { new PointF(50, 30), new PointF(78, 30), new PointF(78, 98), new PointF(50, 98) }, new[] { 6f, 6f, 6f, 6f }))
+                    {
+                        if (style == 4) using (var glow = new Pen(Color.FromArgb(115, badge), 12)) g.DrawPath(glow, block);
+                        using (var fill = new SolidBrush(Color.FromArgb(style == 2 ? 230 : 200, body))) g.FillPath(fill, block); // see-through: the letter under it stays readable
+                        if (!rim.IsEmpty) using (var pen = new Pen(rim, 4.5f)) g.DrawPath(pen, block);
+                    }
+                    break;
+                default:
+                    p.AddLine(64, 26, 64, 102);
+                    stroke(p, 6.5f);
+                    break;
+            }
     }
 
     static void DrawCrosshair(Graphics g, Color body, Color rim, Color badge)

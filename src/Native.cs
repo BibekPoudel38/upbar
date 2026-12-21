@@ -393,11 +393,45 @@ static class Native
 
     // Each visual style's roundness for everything inside a window (buttons, pills, sliders, tiles), by Glass.StyleNames
     // index: Material You and Clay go rounder, Paper and Brutalist squarer. Pills stay pills: a radius is capped at half the shape.
-    public static readonly float[] StyleRound = { 1f, 1.6f, 1f, 1.25f, 1f, 0.5f, 1.5f, 0.25f, 1.1f };
+    public static readonly float[] StyleRound = { 1f, 1.6f, 1f, 1.25f, 1f, 0.5f, 1.5f, 0.25f, 1.1f, 0f, 0.7f, 1.8f }; // Terminal: square; One UI: roundest
     public static float RoundK { get { return Glass.Style >= 0 && Glass.Style < StyleRound.Length ? StyleRound[Glass.Style] : 1; } }
 
     public static GraphicsPath Round(RectangleF r, float rad) { return Round(r, rad, rad, rad, rad); }
-    public static GraphicsPath Round(RectangleF r, float tl, float tr, float br, float bl) { float k = RoundK; return RoundExact(r, tl * k, tr * k, br * k, bl * k); }
+    public static GraphicsPath Round(RectangleF r, float tl, float tr, float br, float bl)
+    {
+        float k = RoundK;
+        var p = RoundExact(r, tl * k, tr * k, br * k, bl * k);
+        if (Glass.Style != 10 || r.Width < 6 || r.Height < 6) return p;
+        // Sketch: hand-traced outlines. The wobble comes from the shape's own size, so it stays put while things repaint.
+        var w = Wobble(p, Math.Max(0.6f, Math.Min(1.8f, Math.Min(r.Width, r.Height) * 0.035f)), (int)(r.Width * 7 + r.Height * 13));
+        p.Dispose();
+        return w;
+    }
+
+    // A closed outline redrawn as if by hand: points every few pixels, each nudged by a slow wave (no jitter, no noise).
+    public static GraphicsPath Wobble(GraphicsPath src, float amp, int seed)
+    {
+        var f = (GraphicsPath)src.Clone();
+        f.Flatten(null, 0.4f);
+        var pts = f.PathPoints;
+        f.Dispose();
+        var outp = new List<PointF>();
+        float ph = seed % 97 * 0.37f;
+        for (int i = 0; i < pts.Length; i++)
+        {
+            PointF a = pts[i], b = pts[(i + 1) % pts.Length];
+            float dx = b.X - a.X, dy = b.Y - a.Y;
+            int n = Math.Max(1, (int)(Math.Sqrt(dx * dx + dy * dy) / 5));
+            for (int j = 0; j < n; j++)
+            {
+                float t = (float)j / n, x = a.X + dx * t, y = a.Y + dy * t;
+                outp.Add(new PointF(x + amp * (float)Math.Sin(y * 0.09f + ph), y + amp * (float)Math.Sin(x * 0.075f + ph * 1.7f)));
+            }
+        }
+        var p = new GraphicsPath();
+        if (outp.Count > 2) p.AddPolygon(outp.ToArray());
+        return p;
+    }
 
     // Exact radius: window outlines, whose corner already follows the style (Glass.CornerFor) and must match the window's region.
     public static GraphicsPath RoundExact(RectangleF r, float rad) { return RoundExact(r, rad, rad, rad, rad); }

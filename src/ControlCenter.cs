@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Linq;
 using System.Text;
 using System.Threading;
 using System.Windows.Forms;
@@ -50,12 +52,12 @@ class ControlCenter : Glass
                       Sub = () => Audio.Mic == null ? "No mic" : Audio.Mic.Muted ? "Muted" : "On",
                       Click = () => { if (Audio.Mic != null) Audio.Mic.Muted = !Audio.Mic.Muted; RefreshTiles(); } },
             new Def { Key = "camera", Icon = G.Camera, SlashOff = true, Title = "Camera", Toggles = true, On = () => Shell.CameraAllowed, Sub = () => Shell.CameraAllowed ? "Apps allowed" : "Blocked",
-                      Click = () => { Shell.CameraAllowed = !Shell.CameraAllowed; RefreshTiles(); } },
+                      Click = () => { if (App.Packaged) Shell.Open("ms-settings:privacy-webcam"); else { Shell.CameraAllowed = !Shell.CameraAllowed; RefreshTiles(); } } }, // Store: no unvirtualized HKCU writes
             new Def { Key = "dark", Icon = G.Theme, Title = "Dark theme", Toggles = true, On = () => Shell.Dark, Sub = () => Shell.Dark ? "On" : "Off",
-                      Click = () => { Shell.Dark = !Shell.Dark; RefreshTiles(); } },
+                      Click = () => { if (App.Packaged) Shell.Open("ms-settings:colors"); else { Shell.Dark = !Shell.Dark; RefreshTiles(); } } },
             // Windows lets only Store apps switch Do not disturb (or start Focus), so this opens the notification centre,
             // where its bell sits at the top. A Focus session that is running still shows as on.
-            new Def { Key = "dnd", Icon = G.Sleep, Title = "Do not disturb", Link = true, On = () => Sys.FocusActive, Sub = () => Sys.FocusActive ? "Focus on" : "Notification centre",
+            new Def { Key = "dnd", Icon = "\uEE65", Title = "Do not disturb", Link = true, On = () => Sys.FocusActive, Sub = () => Sys.FocusActive ? "Focus on" : "Notification centre",
                       Click = Do(() => Native.Win(Keys.N)) },
             new Def { Key = "night", Icon = G.NightLight, Title = "Night light", Sub = () => "Settings", Link = true, Click = Do(() => Shell.Open("ms-settings:nightlight")) },
             new Def { Key = "flight", Icon = "\uE709", Title = "Flight mode", Toggles = true, On = () => flightOn == 1,
@@ -66,7 +68,7 @@ class ControlCenter : Glass
                       Sub = () => dbNote ?? (DbMeter.On ? (int)Math.Round(DbMeter.Level) + " dB" + (DbMeter.Loud ? " · loud" : "") : "Off") },
             new Def { Key = "keyboard", Icon = G.Keyboard, Title = "Keyboard", Expands = true, Sub = () => KeyboardName(Shell.KeyboardOf(userWindow)), Click = () => Expand("keyboard") },
             new Def { Key = "location", Icon = "\uE81D", Title = "Location", Toggles = true, SlashOff = true, OffByDefault = true, On = () => Shell.LocationAllowed, Sub = () => Shell.LocationAllowed ? "Apps allowed" : "Blocked",
-                      Click = () => { Shell.LocationAllowed = !Shell.LocationAllowed; RefreshTiles(); } },
+                      Click = () => { if (App.Packaged) Shell.Open("ms-settings:privacy-location"); else { Shell.LocationAllowed = !Shell.LocationAllowed; RefreshTiles(); } } },
             new Def { Key = "snip", Icon = "\uE7A8", Title = "Screen snip", Sub = () => "Win+Shift+S", OffByDefault = true, Click = Do(() => Shell.Open("ms-screenclip:")) },
             new Def { Key = "project", Icon = "\uE7F4", Title = "Project", Sub = () => "Second screen", OffByDefault = true, Click = Do(() => Native.Win(Keys.P)) },
             new Def { Key = "captions", Icon = "\uE7F0", Title = "Live captions", Sub = () => "Win+Ctrl+L", OffByDefault = true, Click = Do(() => Native.Win(Keys.L, true)) },
@@ -410,6 +412,26 @@ class ControlCenter : Glass
         ClearItems();
         float W = 380 * S, pad = 14 * S, x = pad, w = W - 2 * pad, y = pad, b = 36 * S;
 
+        // Laptop | phone switcher, only while a phone is connected.
+        var kp = Kde.Phone;
+        if (kp == null) phoneTab = false;
+        else
+        {
+            if (sw == null) sw = new DeviceSwitch { Index = phoneTab ? 1 : 0, Changed = i => { phoneTab = i == 1; Build(); } }; // kept across rebuilds: its blob keeps sliding
+            sw.PhoneName = kp.Name;
+            sw.R = new RectangleF(x, y, w, 50 * S);
+            Add(sw);
+            y += 60 * S;
+            if (phoneTab)
+            {
+                y = BuildKde(x, y, w, kp) + pad;
+                sig = Signature();
+                Place((int)W, (int)y);
+                Invalidate(); Kick();
+                return;
+            }
+        }
+
         // Header: battery on the left, power menu on the right.
         if (bar.BatteryPct >= 0)
             Add(new Caption
@@ -529,10 +551,52 @@ class ControlCenter : Glass
         Invalidate();
     }
 
+    static bool phoneTab;
+    DeviceSwitch sw;
+
+    // The phone's latest notifications as KDE Connect sends them.
+    float KdeNotes(float x, float y, float w, Kde.Peer kp)
+    {
+        List<Kde.Note> notes;
+        lock (kp.Notes) notes = kp.Notes.Take(4).ToList();
+        if (notes.Count == 0) return y - 8 * S;
+        var rows = new List<Widget>();
+        foreach (var n in notes)
+            rows.Add(new Caption { Icon = "\uEA8F", Text = n.App + "  ·  " + (n.Title.Length > 0 ? n.Title + ": " : "") + n.Text.Replace("\n", " "), Strong = true });
+        return Group(x, y, w, 40 * S, rows.ToArray());
+    }
+
+    // The phone tab, all over KDE Connect: the drawn phone (click it to ring), its actions, and its latest notifications.
+    float BuildKde(float x, float y, float w, Kde.Peer kp)
+    {
+        float ph = 176 * S, pw = 88 * S;
+        List<Kde.Note> notes;
+        lock (kp.Notes) notes = new List<Kde.Note>(kp.Notes);
+        Add(new PhoneArt { Phone = kp, Notes = notes.Count, Tip = kp.Paired ? "Ring the phone" : null, Click = kp.Paired ? (Action)Kde.Ring : null, R = new RectangleF(x + 6 * S, y, pw, ph) });
+        float gx = x + pw + 22 * S, gw = x + w - gx;
+        if (!kp.Paired)
+        {
+            Add(new Caption { Text = kp.Name, Font = Theme.Bold, Strong = true, R = new RectangleF(gx, y + 10 * S, gw, 24 * S) });
+            Add(new Caption { Text = kp.Asked ? "Accept the request on your phone" : "Pair to see its battery, notifications and clipboard here", R = new RectangleF(gx, y + 36 * S, gw, 40 * S) });
+            Add(new DockApp { Icon = "\uE71B", Label = kp.Asked ? "Asked" : "Pair", Click = () => Kde.RequestPair(), R = new RectangleF(gx, y + 90 * S, gw / 2, 62 * S) });
+            return y + ph;
+        }
+        var acts = new[] { new[] { "\uEA8E", "Ring" }, new[] { "\uE724", "Send" }, new[] { G.Paste, "Clipboard" }, new[] { "\uF0E3", "Unpair" } };
+        for (int i = 0; i < acts.Length; i++)
+        {
+            var a = acts[i];
+            Action go = a[1] == "Ring" ? (Action)Kde.Ring : a[1] == "Send" ? (Action)bar.SendToPhone : a[1] == "Clipboard" ? (Action)(() => Kde.OnClipboard(true)) :
+                        () => { if (MessageBox.Show(this, "Unpair " + kp.Name + "? You can pair again from here.", "UpBar", MessageBoxButtons.YesNo) == DialogResult.Yes) Kde.Unpair(); };
+            Add(new DockApp { Icon = a[0], Label = a[1], Tip = a[1] == "Clipboard" ? "Send what you copied to the phone" : null, Click = go,
+                              R = new RectangleF(gx + (i % 2) * gw / 2, y + 10 * S + (i / 2) * 80 * S, gw / 2, 62 * S) });
+        }
+        return KdeNotes(x, y + ph + 12 * S, w, kp);
+    }
+
     string Signature()
     {
         var o = Audio.Out;
-        return bar.BatteryPct + "|" + bar.Charging + "|" + string.Join(",", bar.Peripherals.ConvertAll(p => p.Name + ":" + p.Sub)) + "|" +
+        return phoneTab + "|" + Kde.Version + "|" + bar.BatteryPct + "|" + bar.Charging + "|" + string.Join(",", bar.Peripherals.ConvertAll(p => p.Name + ":" + p.Sub)) + "|" +
                (o == null ? "" : o.Id + Math.Round(o.Volume, 2) + o.Muted);
     }
 
@@ -556,5 +620,153 @@ class DbGauge : Widget
         float ax = track.X + track.Width * (DbMeter.Alert - 20) / 100f, px = track.X + track.Width * Math.Max(0, (DbMeter.Peak - 20) / 100f);
         using (var pen = new Pen(Theme.Fore, 2 * S)) g.DrawLine(pen, ax, track.Y - 4 * S, ax, track.Bottom + 4 * S); // the alert level
         if (on && DbMeter.Peak > 20) using (var pen = new Pen(Color.FromArgb(150, Theme.Fore), 1.5f * S)) g.DrawLine(pen, px, track.Y, px, track.Bottom); // loudest so far
+    }
+}
+
+// A drawn phone: a dark frame and punch-hole camera, the screen filled with liquid up to the battery level (a wave that
+// settles after opening), the percentage on the glass, and a badge for unread notifications.
+class PhoneArt : Widget
+{
+    public Kde.Peer Phone;
+    public int Notes;
+    public Action Click;
+    float wave = 1, phase;
+    public override void Activate() { if (Click != null) Click(); }
+    public override bool Animate()
+    {
+        bool b = base.Animate();
+        if (wave <= 0) return b;
+        wave = Math.Max(0, wave - 0.012f); phase += 0.22f; // ~1.4 s of sloshing, then it rests
+        return true;
+    }
+
+    public override void Paint(Graphics g)
+    {
+        float lift = 3 * S * hoverA - 2 * S * pressA;
+        var body = new RectangleF(R.X, R.Y + 4 * S - lift, R.Width, R.Height - 8 * S);
+        using (var sh = Native.Round(new RectangleF(body.X + 2 * S, body.Y + 5 * S + lift, body.Width - 4 * S, body.Height), 13 * S)) Native.Fill(g, sh, Color.FromArgb(50, 0, 0, 0));
+        using (var p = Native.Round(body, 13 * S)) Native.Fill(g, p, Theme.Light ? Color.FromArgb(40, 40, 46) : Color.FromArgb(72, 72, 80));
+        g.FillRectangle(Theme.B(Theme.Light ? Color.FromArgb(40, 40, 46) : Color.FromArgb(72, 72, 80)), body.Right - 0.5f, body.Y + 22 * S, 2 * S, 14 * S); // side keys
+        g.FillRectangle(Theme.B(Theme.Light ? Color.FromArgb(40, 40, 46) : Color.FromArgb(72, 72, 80)), body.Right - 0.5f, body.Y + 40 * S, 2 * S, 22 * S);
+        var scr = RectangleF.Inflate(body, -3 * S, -3 * S);
+        using (var sp = Native.Round(scr, 10 * S))
+        {
+            Native.Fill(g, sp, Color.FromArgb(14, 14, 18));
+            int pct = Phone == null || !Phone.Paired ? -1 : Phone.Battery;
+            if (pct >= 0)
+            {
+                var st = g.Save();
+                g.SetClip(sp, CombineMode.Intersect);
+                float level = scr.Bottom - scr.Height * pct / 100f, amp = 3.5f * S * wave + 0.8f * S;
+                var c = Phone.Charging ? Theme.Green : pct <= 15 ? Color.FromArgb(240, 90, 80) : Theme.Accent;
+                using (var liquid = new GraphicsPath())
+                {
+                    var pts = new List<PointF>();
+                    for (float x = scr.X - 1; x <= scr.Right + 1; x += 2 * S) pts.Add(new PointF(x, level + (float)Math.Sin(phase + (x - scr.X) / (7 * S)) * amp));
+                    pts.Add(new PointF(scr.Right + 1, scr.Bottom + 1)); pts.Add(new PointF(scr.X - 1, scr.Bottom + 1));
+                    liquid.AddPolygon(pts.ToArray());
+                    using (var br = new LinearGradientBrush(new RectangleF(scr.X, level - 4 * S, scr.Width, scr.Bottom - level + 6 * S), Theme.Mix(c, Color.White, 0.25f), Theme.Mix(c, Color.Black, 0.25f), LinearGradientMode.Vertical))
+                        g.FillPath(br, liquid);
+                }
+                g.Restore(st);
+                g.DrawString(pct + "%", Theme.Bold, Brushes.White, new RectangleF(scr.X, scr.Y + 10 * S, scr.Width, 26 * S), Theme.Center);
+                if (Phone.Charging) g.DrawString("\uE945", Theme.IconSmall, Brushes.White, new RectangleF(scr.X, scr.Y + 32 * S, scr.Width, 16 * S), Theme.Center); // lightning
+            }
+            else Symbols.Draw(g, G.Phone, Theme.Icon, Theme.B(Color.FromArgb(200, 255, 255, 255)), scr, Theme.Center);
+            if (hoverA > 0.01f) Native.Fill(g, sp, Color.FromArgb((int)(28 * hoverA), 255, 255, 255));
+        }
+        float cam = 4 * S;
+        g.FillEllipse(Theme.B(Color.FromArgb(40, 40, 46)), scr.X + scr.Width / 2 - cam / 2, scr.Y + 4 * S, cam, cam); // punch hole
+        if (Notes > 0)
+        {
+            var bd = new RectangleF(body.Right - 11 * S, body.Y - 7 * S, 20 * S, 20 * S);
+            g.FillEllipse(Theme.B(Color.FromArgb(235, 70, 70)), bd);
+            g.DrawString(Notes > 9 ? "9+" : Notes.ToString(), Theme.Tiny, Brushes.White, bd, Theme.Center);
+        }
+        if (Focused) using (var pen = new Pen(Theme.Fore, 2 * S)) using (var p = Native.Round(body, 13 * S)) g.DrawPath(pen, p);
+    }
+}
+
+// An action under the phone, styled like an app on a dock: a round icon that lifts on hover, its name below.
+class DockApp : Widget
+{
+    public string Icon, Label;
+    public int Badge;
+    public Action Click;
+    public override void Activate() { if (Click != null) Click(); }
+    public override void Paint(Graphics g)
+    {
+        float d = 40 * S, lift = 3 * S * hoverA;
+        var c = new RectangleF(R.X + (R.Width - d) / 2, R.Y + 2 * S - lift, d, d);
+        using (var p = Native.Round(c, Morph(d / 2)))
+        {
+            Native.Fill(g, p, Theme.Mix(Theme.Surface, Theme.Accent, 0.18f + 0.5f * hoverA));
+            Overlay(g, p);
+        }
+        Symbols.Draw(g, Icon, Theme.Icon, Theme.B(Theme.OnFill(0.5f * hoverA)), c, Theme.Center);
+        g.DrawString(Label, Theme.Tiny, Theme.Text, new RectangleF(R.X, c.Bottom + 2 * S + lift, R.Width, 16 * S), Theme.Center);
+        if (Badge > 0)
+        {
+            var bd = new RectangleF(c.Right - 12 * S, c.Y - 4 * S, 16 * S, 16 * S);
+            g.FillEllipse(Theme.B(Color.FromArgb(235, 70, 70)), bd);
+            g.DrawString(Badge > 9 ? "9+" : Badge.ToString(), Theme.Tiny, Brushes.White, bd, Theme.Center);
+        }
+    }
+}
+
+// Laptop | phone: a pill with the two devices drawn in it and an accent blob that slides between them, stretching
+// like jelly while it moves.
+class DeviceSwitch : Widget
+{
+    public int Index;
+    public string PhoneName;
+    public Action<int> Changed;
+    float pos = -1, vel;
+
+    void Pick(int i) { if (i == Index) return; Index = i; if (Changed != null) Changed(i); }
+    public override void Up(Point p, bool inside) { if (inside) Pick(p.X < R.X + R.Width / 2 ? 0 : 1); }
+    public override void Key(Keys k) { if (k == Keys.Left) Pick(0); else if (k == Keys.Right) Pick(1); }
+    public override bool Animate()
+    {
+        bool b = base.Animate();
+        if (pos < 0) { pos = Index; return b; }
+        return Native.Spring(ref pos, ref vel, Index, 260f, 17f) | b; // underdamped: it overshoots a little and wobbles in
+    }
+
+    public override void Paint(Graphics g)
+    {
+        if (pos < 0) pos = Index;
+        using (var p = Native.Round(R, R.Height / 2)) { Native.Fill(g, p, Theme.Surface); Overlay(g, p); }
+        float inset = 4 * S, hw = (R.Width - 2 * inset) / 2, h = R.Height - 2 * inset;
+        float stretch = Math.Min(0.45f, Math.Abs(vel) * 0.09f);
+        float bw = hw * (1 + stretch), bh = h * (1 - stretch * 0.4f), cx = R.X + inset + hw / 2 + Math.Max(-0.1f, Math.Min(1.1f, pos)) * hw;
+        var blob = new RectangleF(cx - bw / 2, R.Y + R.Height / 2 - bh / 2, bw, bh);
+        using (var p = Native.Round(blob, bh / 2)) Native.Fill(g, p, Theme.Accent);
+        for (int i = 0; i < 2; i++)
+        {
+            float t = Math.Max(0, 1 - Math.Abs(pos - i));
+            var ink = Theme.OnFill(t);
+            var half = new RectangleF(R.X + inset + i * hw, R.Y, hw, R.Height);
+            string label = i == 0 ? "Laptop" : PhoneName ?? "Phone";
+            float iconW = 26 * S, maxText = half.Width - iconW - 24 * S;
+            float tw = Math.Min(maxText, g.MeasureString(label, Theme.SmallBold).Width);
+            float x0 = half.X + (half.Width - iconW - 8 * S - tw) / 2, cy = half.Y + half.Height / 2;
+            using (var pen = new Pen(ink, Math.Max(1.2f, 1.6f * S)))
+            {
+                if (i == 0) // laptop: lid and base
+                {
+                    using (var lid = Native.Round(new RectangleF(x0 + 3 * S, cy - 9 * S, 20 * S, 13 * S), 2.5f * S)) g.DrawPath(pen, lid);
+                    g.DrawLine(pen, x0, cy + 6.5f * S, x0 + 26 * S, cy + 6.5f * S);
+                }
+                else // phone: tall body and camera dot
+                {
+                    using (var body = Native.Round(new RectangleF(x0 + 7 * S, cy - 11 * S, 12 * S, 22 * S), 3.5f * S)) g.DrawPath(pen, body);
+                    using (var dot = new SolidBrush(ink)) g.FillEllipse(dot, x0 + 12 * S, cy - 8.5f * S, 2 * S, 2 * S);
+                }
+            }
+            var fit = new StringFormat(StringFormatFlags.NoWrap) { LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter };
+            using (var br = new SolidBrush(ink)) g.DrawString(label, Theme.SmallBold, br, new RectangleF(x0 + iconW + 8 * S, half.Y, tw + 4 * S, half.Height), fit);
+            fit.Dispose();
+        }
     }
 }
